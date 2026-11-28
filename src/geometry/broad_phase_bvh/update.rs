@@ -359,9 +359,8 @@ impl BroadPhaseBvh {
         self.deferred_optimize_pending |= defer_optimize;
 
         // The pairs the traversal reports are admitted in the order it reports them: a
-        // pair the filters keep is created unless it is overlapping and both its colliders
-        // already hold the limit's overlapping pairs
-        // (`Self::max_overlapping_pairs_per_collider`).
+        // pair the filters keep is created unless both its colliders already hold the
+        // limit's overlapping pairs (`Self::max_overlapping_pairs_per_collider`).
         let limit = self.max_overlapping_pairs_per_collider;
         let filter = |co1: u32, co2: u32| -> Option<(ColliderHandle, ColliderHandle)> {
             debug_assert_ne!(co1, co2);
@@ -749,28 +748,27 @@ struct PairAdmission<'a> {
 
 impl PairAdmission<'_> {
     /// Creates the pair `(handle1, handle2)` the filters kept, unless the broad-phase
-    /// already holds it, or it is overlapping and both colliders already hold the
-    /// limit's overlapping pairs.
+    /// already holds it, or both colliders already hold the limit's overlapping pairs.
     fn admit(&mut self, handle1: ColliderHandle, handle2: ColliderHandle) {
         if self.pairs.contains_key(&(handle1, handle2)) {
             return;
         }
+        if let Some(limit) = self.limit {
+            let count = |handle: ColliderHandle| {
+                self.overlapping_pair_counts
+                    .get(handle.0)
+                    .copied()
+                    .unwrap_or(0)
+            };
+            if count(handle1) >= limit && count(handle2) >= limit {
+                *self.refused_pairs += 1;
+                self.mark_crowded(handle1);
+                self.mark_crowded(handle2);
+                return;
+            }
+        }
         let overlapping = self.limit.is_some() && self.overlapping(handle1, handle2);
         if overlapping {
-            if let Some(limit) = self.limit {
-                let count = |handle: ColliderHandle| {
-                    self.overlapping_pair_counts
-                        .get(handle.0)
-                        .copied()
-                        .unwrap_or(0)
-                };
-                if count(handle1) >= limit && count(handle2) >= limit {
-                    *self.refused_pairs += 1;
-                    self.mark_crowded(handle1);
-                    self.mark_crowded(handle2);
-                    return;
-                }
-            }
             *self
                 .overlapping_pair_counts
                 .ensure_element_exist(handle1.0, 0) += 1;
