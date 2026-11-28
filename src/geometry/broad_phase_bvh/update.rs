@@ -10,8 +10,9 @@ use crate::geometry::Collider;
 use crate::geometry::{
     Aabb, BroadPhasePairEvent, ColliderChanges, ColliderHandle, ColliderPair, ColliderSet,
 };
-use crate::math::{Real, Vector};
-use parry::partitioning::{Bvh, BvhLeafUpdateStatus};
+use crate::math::Real;
+use parry::bounding_volume::BoundingVolume;
+use parry::partitioning::BvhLeafUpdateStatus;
 use parry::utils::hashmap::HashMap;
 
 impl BroadPhaseBvh {
@@ -362,15 +363,6 @@ impl BroadPhaseBvh {
         // already hold the limit's overlapping pairs
         // (`Self::max_overlapping_pairs_per_collider`).
         let limit = self.max_overlapping_pairs_per_collider;
-        // The margin a leaf is padded by around its collider's own box: the
-        // change-detection margin at the least (the adaptive one is never smaller) and
-        // half the prediction distance.
-        let margin = params.prediction_distance() / 2.0
-            + if Self::CHANGE_DETECTION_ENABLED {
-                Self::CHANGE_DETECTION_FACTOR * params.length_unit
-            } else {
-                0.0
-            };
         let filter = |co1: u32, co2: u32| -> Option<(ColliderHandle, ColliderHandle)> {
             debug_assert_ne!(co1, co2);
             let (mut collider1, mut handle1) = colliders.get_unknown_gen(co1)?;
@@ -433,9 +425,10 @@ impl BroadPhaseBvh {
 
         let tree = &self.tree;
         let mut admission = PairAdmission {
-            tree,
+            colliders,
             limit,
-            margin,
+            frame_index: self.frame_index,
+            own_boxes: &mut self.own_boxes,
             pairs: &mut self.pairs,
             pair_adjacency: &mut self.pair_adjacency,
             overlapping_pair_counts: &mut self.overlapping_pair_counts,
@@ -741,9 +734,10 @@ impl BroadPhaseBvh {
 /// Creates the pairs the broad-phase traversal reports, one at a time, under
 /// [`BroadPhaseBvh::max_overlapping_pairs_per_collider`].
 struct PairAdmission<'a> {
-    tree: &'a Bvh,
+    colliders: &'a ColliderSet,
     limit: Option<u32>,
-    margin: Real,
+    frame_index: u32,
+    own_boxes: &'a mut Vec<(u32, Aabb)>,
     pairs: &'a mut HashMap<(ColliderHandle, ColliderHandle), bool>,
     pair_adjacency: &'a mut Coarena<Vec<ColliderHandle>>,
     overlapping_pair_counts: &'a mut Coarena<u32>,
@@ -798,19 +792,30 @@ impl PairAdmission<'_> {
             )));
     }
 
-    /// Whether the two colliders' leaf boxes, each with the broad-phase's padding
-    /// taken off, overlap.
-    fn overlapping(&self, handle1: ColliderHandle, handle2: ColliderHandle) -> bool {
-        let (Some(leaf1), Some(leaf2)) = (
-            self.tree.leaf_node(handle1.into_raw_parts().0),
-            self.tree.leaf_node(handle2.into_raw_parts().0),
-        ) else {
-            return false;
-        };
-        let margin = Vector::splat(self.margin);
-        let mins = (leaf1.mins() + margin).max(leaf2.mins() + margin);
-        let maxs = (leaf1.maxs() - margin).min(leaf2.maxs() - margin);
-        mins.cmple(maxs).all()
+    /// Whether the two colliders' own boxes (their shapes' boxes where they stand,
+    /// without the margins the broad-phase pads its leaves by) overlap.
+    fn overlapping(&mut self, handle1: ColliderHandle, handle2: ColliderHandle) -> bool {
+        match (self.own_box(handle1), self.own_box(handle2)) {
+            (Some(box1), Some(box2)) => box1.intersects(&box2),
+            _ => false,
+        }
+    }
+
+    /// The box of the collider's shape where it stands, computed once per update.
+    fn own_box(&mut self, handle: ColliderHandle) -> Option<Aabb> {
+        let index = handle.into_raw_parts().0 as usize;
+        if let Some((frame, own)) = self.own_boxes.get(index) {
+            if *frame == self.frame_index {
+                return Some(*own);
+            }
+        }
+        let own = self.colliders.get(handle)?.compute_aabb();
+        if self.own_boxes.len() <= index {
+            self.own_boxes
+                .resize(index + 1, (self.frame_index.wrapping_sub(1), Aabb::new_invalid()));
+        }
+        self.own_boxes[index] = (self.frame_index, own);
+        Some(own)
     }
 
     /// Records that a pair of `handle` was refused at this update.
