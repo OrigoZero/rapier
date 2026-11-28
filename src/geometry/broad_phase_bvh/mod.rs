@@ -102,26 +102,27 @@ pub struct BroadPhaseBvh {
     /// ones.
     #[cfg_attr(feature = "serde-serialize", serde(default))]
     forgotten_colliders: Vec<ColliderHandle>,
-    /// The most overlapping pairs two colliders may each already hold for a new
-    /// overlapping pair between them to be created (default: `None`, no limit).
+    /// The most overlapping pairs two colliders may each already hold for a new pair
+    /// between them to be created (default: `None`, no limit).
     ///
     /// A pair is overlapping when the boxes of the two colliders' shapes, where they
     /// stand, overlap, rather than only the boxes the broad-phase pads with its margins
     /// and the colliders' motion: a body resting on, against or among others overlaps
     /// the few it touches, while a body spawned or pushed into a heap overlaps every
-    /// body in it. `N` colliders placed at one point would otherwise form `N * (N - 1) / 2`
-    /// pairs, every one of them in contact, and a single step would build and solve all
-    /// of them.
+    /// body in it. `N` colliders placed at one point would otherwise form `N * (N - 1) /
+    /// 2` pairs, every one of them in contact, and a single step would build and solve
+    /// all of them.
     ///
-    /// With a limit `k`, a new overlapping pair is refused when both of its colliders
-    /// already hold `k` overlapping pairs, so every overlapping pair the broad-phase
-    /// holds has a collider that held fewer than `k` when it was created: at most `k`
-    /// overlapping pairs per collider in all. A collider overlapping many colliders that
-    /// overlap few (a terrain under a heap of props, a trigger volume) keeps every one of
-    /// those pairs, and a pair only the margins bring together is never refused. A refused
-    /// pair is reported by [`Self::refused_pairs`] and its two colliders by
-    /// [`Self::crowded_colliders`]; their leaves are re-inserted at the next update, so
-    /// the pair is created as soon as one of them holds fewer than `k`.
+    /// With a limit `k`, a collider holding `k` overlapping pairs is crowded, and no new
+    /// pair is created between two crowded colliders, so every overlapping pair the
+    /// broad-phase holds has a collider that held fewer than `k` when it was created: at
+    /// most `k` overlapping pairs per collider in all, and the pairs only the margins
+    /// bring together go to the colliders that are not crowded. A collider overlapping
+    /// many colliders that overlap few (a floor under a heap of props, a trigger volume)
+    /// keeps every pair with them. A refused pair is reported by [`Self::refused_pairs`]
+    /// and its two colliders by [`Self::crowded_colliders`]; their leaves are re-inserted
+    /// at the next update, so the pair is created as soon as one of them holds fewer than
+    /// `k`.
     #[cfg_attr(feature = "serde-serialize", serde(default))]
     pub max_overlapping_pairs_per_collider: Option<u32>,
     /// For each collider, the number of overlapping pairs it holds.
