@@ -31,7 +31,9 @@ pub struct BroadPhaseBvh {
             deserialize_with = "crate::utils::serde::deserialize_from_vec_tuple"
         )
     )]
-    pairs: HashMap<(ColliderHandle, ColliderHandle), u32>,
+    /// Every pair the broad-phase holds, with whether it is overlapping (see
+    /// [`Self::max_overlapping_pairs_per_collider`]).
+    pairs: HashMap<(ColliderHandle, ColliderHandle), bool>,
     /// For each collider, the other colliders it currently forms a pair with. Lets
     /// stale-pair detection examine only pairs adjacent to changed colliders instead of
     /// re-scanning the whole `pairs` map (a pair can only stop overlapping if one side changed).
@@ -40,12 +42,6 @@ pub struct BroadPhaseBvh {
     /// during the last `update` call.
     #[cfg_attr(feature = "serde-serialize", serde(skip))]
     updated_colliders: Vec<ColliderHandle>,
-    /// Workspace buffer holding the leaf pairs reported by the tree traversal. Only the
-    /// sequential traversal needs it (it reports through a closure); the parallel one
-    /// returns its own vector.
-    #[cfg(not(feature = "parallel"))]
-    #[cfg_attr(feature = "serde-serialize", serde(skip))]
-    candidates_workspace: Vec<(u32, u32)>,
     /// Workspace: per-collider "was updated this step" bit (collider arena index), so the
     /// stale-pair scan can visit a pair from one side only when both sides moved.
     #[cfg_attr(feature = "serde-serialize", serde(skip))]
@@ -106,6 +102,42 @@ pub struct BroadPhaseBvh {
     /// ones.
     #[cfg_attr(feature = "serde-serialize", serde(default))]
     forgotten_colliders: Vec<ColliderHandle>,
+    /// The most overlapping pairs two colliders may each already hold for a new
+    /// overlapping pair between them to be created (default: `None`, no limit).
+    ///
+    /// A pair is overlapping when the two colliders' own boxes overlap, rather than only
+    /// the margins the broad-phase pads them by (the change-detection margin and half the
+    /// prediction distance): a body resting on, against or among others overlaps the
+    /// few it touches, while a body spawned or pushed into a heap overlaps every body in
+    /// it. `N` colliders placed at one point would otherwise form `N * (N - 1) / 2`
+    /// pairs, every one of them in contact, and a single step would build and solve all
+    /// of them.
+    ///
+    /// With a limit `k`, a new overlapping pair is refused when both of its colliders
+    /// already hold `k` overlapping pairs, so every overlapping pair the broad-phase
+    /// holds has a collider that held fewer than `k` when it was created: at most `k`
+    /// overlapping pairs per collider in all. A collider overlapping many colliders that
+    /// overlap few (a terrain under a heap of props, a trigger volume) keeps every one of
+    /// those pairs, and a pair only the margins bring together is never refused. A refused
+    /// pair is reported by [`Self::refused_pairs`] and its two colliders by
+    /// [`Self::crowded_colliders`]; their leaves are re-inserted at the next update, so
+    /// the pair is created as soon as one of them holds fewer than `k`.
+    #[cfg_attr(feature = "serde-serialize", serde(default))]
+    pub max_overlapping_pairs_per_collider: Option<u32>,
+    /// For each collider, the number of overlapping pairs it holds.
+    #[cfg_attr(feature = "serde-serialize", serde(default))]
+    overlapping_pair_counts: Coarena<u32>,
+    /// The colliders an overlapping pair was refused for at the last update, ordered by
+    /// index.
+    #[cfg_attr(feature = "serde-serialize", serde(default))]
+    crowded_colliders: Vec<ColliderHandle>,
+    /// The number of pairs the last update refused.
+    #[cfg_attr(feature = "serde-serialize", serde(skip))]
+    refused_pairs: usize,
+    /// Workspace: per-collider "a pair of it was refused at this update" bit (collider
+    /// arena index), so each crowded collider is listed once.
+    #[cfg_attr(feature = "serde-serialize", serde(skip))]
+    crowded_mask: Vec<bool>,
 }
 
 // TODO: would be interesting to try out:
@@ -163,7 +195,7 @@ impl DeferredBvhOptimize {
 /// than the map's insertion history (see `serialize_sorted_to_vec_tuple`).
 #[cfg(feature = "serde-serialize")]
 fn serialize_pairs<S: serde::Serializer>(
-    pairs: &HashMap<(ColliderHandle, ColliderHandle), u32>,
+    pairs: &HashMap<(ColliderHandle, ColliderHandle), bool>,
     s: S,
 ) -> Result<S::Ok, S::Error> {
     crate::utils::serde::serialize_sorted_to_vec_tuple(
@@ -182,6 +214,11 @@ impl BroadPhaseBvh {
     /// Upper bound of the adaptive change-detection margin, as a fraction of the
     /// length unit (see [`Self::adaptive_change_detection_margin`]).
     const ADAPTIVE_CHANGE_DETECTION_CAP: Real = 0.25;
+    /// The number of leaves one update inserts from which, under
+    /// [`Self::max_overlapping_pairs_per_collider`], the pair traversal walks the tree
+    /// sequentially and admits each pair as it reaches it.
+    #[cfg(feature = "parallel")]
+    const SEQUENTIAL_WALK_INSERTIONS: usize = 1024;
 
     /// Initializes a new empty broad-phase.
     pub fn new() -> Self {
@@ -256,6 +293,32 @@ impl BroadPhaseBvh {
         {
             self.forgotten_colliders.insert(at, handle);
         }
+    }
+
+    /// The number of pairs the last [`Self::update`] refused to create under
+    /// [`Self::max_overlapping_pairs_per_collider`].
+    pub fn refused_pairs(&self) -> usize {
+        self.refused_pairs
+    }
+
+    /// The colliders a pair was refused for at the last [`Self::update`], ordered by
+    /// index (see [`Self::max_overlapping_pairs_per_collider`]).
+    pub fn crowded_colliders(&self) -> &[ColliderHandle] {
+        &self.crowded_colliders
+    }
+
+    /// The number of pairs the broad-phase holds.
+    pub fn pair_count(&self) -> usize {
+        self.pairs.len()
+    }
+
+    /// The number of overlapping pairs the broad-phase holds (see
+    /// [`Self::max_overlapping_pairs_per_collider`]).
+    pub fn overlapping_pair_count(&self) -> usize {
+        self.pairs
+            .values()
+            .filter(|overlapping| **overlapping)
+            .count()
     }
 
     /// Sets the AABB associated to the given collider.
@@ -377,18 +440,29 @@ mod test {
         let mut narrow_phase = NarrowPhase::new();
         let mut ccd = CCDSolver::new();
 
-        colliders.insert(ColliderBuilder::cuboid(8.0, 0.5, 8.0).translation(Vector::new(0.0, -0.5, 0.0)));
+        colliders.insert(
+            ColliderBuilder::cuboid(8.0, 0.5, 8.0).translation(Vector::new(0.0, -0.5, 0.0)),
+        );
         let mut start = Vec::new();
         for row in 0..3 {
             for col in 0..3 {
                 let at = Vector::new(col as f32 * 1.02 - 1.02, 0.5 + row as f32, 0.0);
-                let body = bodies.insert(RigidBodyBuilder::dynamic().translation(at).can_sleep(false));
-                colliders.insert_with_parent(ColliderBuilder::cuboid(0.5, 0.5, 0.5), body, &mut bodies);
+                let body =
+                    bodies.insert(RigidBodyBuilder::dynamic().translation(at).can_sleep(false));
+                colliders.insert_with_parent(
+                    ColliderBuilder::cuboid(0.5, 0.5, 0.5),
+                    body,
+                    &mut bodies,
+                );
                 start.push((body, at));
             }
         }
         let ball_at = Vector::new(0.0, 1.0, 4.0);
-        let ball = bodies.insert(RigidBodyBuilder::dynamic().translation(ball_at).can_sleep(false));
+        let ball = bodies.insert(
+            RigidBodyBuilder::dynamic()
+                .translation(ball_at)
+                .can_sleep(false),
+        );
         colliders.insert_with_parent(ColliderBuilder::ball(0.4), ball, &mut bodies);
         start.push((ball, ball_at));
 
@@ -448,6 +522,192 @@ mod test {
         (first, second)
     }
 
+    /// A world of unit boxes under the given overlapping-pair limit.
+    struct Heap {
+        bodies: RigidBodySet,
+        colliders: ColliderSet,
+        impulse_joints: ImpulseJointSet,
+        multibody_joints: MultibodyJointSet,
+        soft_bodies: SoftBodySet,
+        pipeline: PhysicsPipeline,
+        islands: IslandManager,
+        broad_phase: DefaultBroadPhase,
+        narrow_phase: NarrowPhase,
+        ccd: CCDSolver,
+        params: IntegrationParameters,
+        handles: Vec<crate::dynamics::RigidBodyHandle>,
+    }
+
+    impl Heap {
+        fn new(limit: Option<u32>) -> Self {
+            let mut broad_phase = DefaultBroadPhase::new();
+            broad_phase.max_overlapping_pairs_per_collider = limit;
+            Self {
+                bodies: RigidBodySet::new(),
+                colliders: ColliderSet::new(),
+                impulse_joints: ImpulseJointSet::new(),
+                multibody_joints: MultibodyJointSet::new(),
+                soft_bodies: SoftBodySet::new(),
+                pipeline: PhysicsPipeline::new(),
+                islands: IslandManager::new(),
+                broad_phase,
+                narrow_phase: NarrowPhase::new(),
+                ccd: CCDSolver::new(),
+                params: IntegrationParameters::default(),
+                handles: Vec::new(),
+            }
+        }
+
+        fn add_box(&mut self, at: Vector) {
+            let body = self
+                .bodies
+                .insert(RigidBodyBuilder::dynamic().translation(at).can_sleep(false));
+            self.colliders.insert_with_parent(
+                ColliderBuilder::cuboid(0.5, 0.5, 0.5),
+                body,
+                &mut self.bodies,
+            );
+            self.handles.push(body);
+        }
+
+        fn step(&mut self) {
+            self.pipeline.step(
+                Vector::new(0.0, -9.81, 0.0),
+                &self.params,
+                &mut self.islands,
+                &mut self.broad_phase,
+                &mut self.narrow_phase,
+                &mut self.bodies,
+                &mut self.colliders,
+                &mut self.impulse_joints,
+                &mut self.multibody_joints,
+                &mut self.soft_bodies,
+                &mut self.ccd,
+                &(),
+                &(),
+            );
+        }
+    }
+
+    /// Boxes spawned at one point form a pair with every other box without a limit, and
+    /// at most the limit's overlapping pairs per box with one: the broad-phase holds a
+    /// number of pairs that grows with the boxes, not with their square.
+    #[test]
+    fn boxes_spawned_at_one_point_hold_at_most_the_limit_of_pairs_each() {
+        let count = 120;
+        let limit = 8;
+        for (with_limit, expect_all) in [(None, true), (Some(limit), false)] {
+            let mut heap = Heap::new(with_limit);
+            for _ in 0..count {
+                heap.add_box(Vector::new(0.0, 5.0, 0.0));
+            }
+            heap.step();
+            let pairs = heap.broad_phase.pair_count();
+            if expect_all {
+                assert_eq!(pairs, count * (count - 1) / 2);
+                assert_eq!(heap.broad_phase.refused_pairs(), 0);
+            } else {
+                assert!(
+                    pairs <= limit as usize * count,
+                    "{pairs} pairs for {count} boxes under a limit of {limit}"
+                );
+                assert!(heap.broad_phase.refused_pairs() > 0);
+                assert!(heap.broad_phase.crowded_colliders().len() > count / 2);
+                assert_eq!(heap.narrow_phase.contact_pairs().count(), pairs);
+            }
+        }
+    }
+
+    /// The heap spreads under the limit, and every pair it refused is created once
+    /// the boxes it buried separate: the counts a removed pair releases reach zero
+    /// when every box is removed.
+    #[test]
+    fn a_heap_under_the_limit_spreads_and_releases_its_counts() {
+        let count = 60;
+        let mut heap = Heap::new(Some(8));
+        for _ in 0..count {
+            heap.add_box(Vector::new(0.0, 5.0, 0.0));
+        }
+        let mut refused_at_start = 0;
+        for step in 0..240 {
+            heap.step();
+            let overlapping = heap.broad_phase.overlapping_pair_count();
+            assert!(
+                overlapping <= 8 * count,
+                "step {step}: {overlapping} overlapping pairs"
+            );
+            let counted: u32 = heap
+                .broad_phase
+                .overlapping_pair_counts
+                .iter()
+                .map(|(_, c)| *c)
+                .sum();
+            assert_eq!(
+                counted as usize,
+                2 * overlapping,
+                "step {step}: the counts are the pairs'"
+            );
+            if step == 0 {
+                refused_at_start = heap.broad_phase.refused_pairs();
+            }
+        }
+        assert!(refused_at_start > 0);
+        assert_eq!(heap.broad_phase.refused_pairs(), 0, "the heap spread out");
+        assert!(heap.broad_phase.crowded_colliders().is_empty());
+
+        for body in heap.handles.clone() {
+            heap.bodies.remove(
+                body,
+                &mut heap.islands,
+                &mut heap.colliders,
+                &mut heap.impulse_joints,
+                &mut heap.multibody_joints,
+                &mut heap.soft_bodies,
+                true,
+            );
+        }
+        heap.step();
+        assert_eq!(heap.broad_phase.pair_count(), 0);
+        assert!(
+            heap.broad_phase
+                .overlapping_pair_counts
+                .iter()
+                .all(|(_, c)| *c == 0)
+        );
+    }
+
+    /// Boxes resting against each other on a floor each overlap the 26 at most around
+    /// them, so a limit above that refuses none of their pairs and they step as they do
+    /// without it.
+    #[test]
+    fn boxes_resting_against_each_other_step_as_they_do_without_the_limit() {
+        let mut runs = Vec::new();
+        for limit in [None, Some(32)] {
+            let mut heap = Heap::new(limit);
+            heap.colliders.insert(
+                ColliderBuilder::cuboid(20.0, 0.5, 20.0).translation(Vector::new(0.0, -0.5, 0.0)),
+            );
+            for x in 0..4 {
+                for y in 0..4 {
+                    for z in 0..4 {
+                        heap.add_box(Vector::new(x as f32, 0.5 + y as f32, z as f32));
+                    }
+                }
+            }
+            let mut bits = Vec::new();
+            for _ in 0..60 {
+                heap.step();
+                assert_eq!(heap.broad_phase.refused_pairs(), 0);
+                for body in &heap.handles {
+                    let t = heap.bodies[*body].translation();
+                    bits.extend([t.x.to_bits(), t.y.to_bits(), t.z.to_bits()]);
+                }
+            }
+            runs.push(bits);
+        }
+        assert_eq!(runs[0], runs[1]);
+    }
+
     /// A scene whose every dynamic body is placed back where it started, with its
     /// colliders' pairs forgotten, steps to the same bits as it did when it was built:
     /// the contacts and their warm-start impulses left by the first run do not reach
@@ -456,7 +716,10 @@ mod test {
     fn a_scene_placed_back_with_its_pairs_forgotten_steps_as_it_was_built() {
         let (first, second) = stack_struck_twice(true);
         let parted = first.iter().zip(&second).position(|(a, b)| a != b);
-        assert_eq!(parted, None, "the second run parted from the first at step {parted:?}");
+        assert_eq!(
+            parted, None,
+            "the second run parted from the first at step {parted:?}"
+        );
     }
 
     /// The same scene placed back without forgetting its pairs carries the contacts

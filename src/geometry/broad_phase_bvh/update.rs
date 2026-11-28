@@ -4,13 +4,15 @@
 
 use super::{BroadPhaseBvh, BvhOptimizationStrategy};
 use crate::alloc_prelude::*;
+use crate::data::Coarena;
 use crate::dynamics::{IntegrationParameters, RigidBodySet, RigidBodyType};
 use crate::geometry::Collider;
 use crate::geometry::{
     Aabb, BroadPhasePairEvent, ColliderChanges, ColliderHandle, ColliderPair, ColliderSet,
 };
-use crate::math::Real;
-use parry::partitioning::BvhLeafUpdateStatus;
+use crate::math::{Real, Vector};
+use parry::partitioning::{Bvh, BvhLeafUpdateStatus};
+use parry::utils::hashmap::HashMap;
 
 impl BroadPhaseBvh {
     /// Updates the broad-phase.
@@ -61,6 +63,21 @@ impl BroadPhaseBvh {
         // narrow-phase as a `DeletePair` followed by an `AddPair`.
         let forgotten = self.delete_forgotten_pairs(colliders, events);
 
+        // The colliders a pair was refused for at the last update are re-inserted as
+        // brand-new too, keeping their pairs, so the traversal reports every pair they
+        // overlap again and a refused one is created once the limit admits it.
+        let crowded = core::mem::take(&mut self.crowded_colliders);
+        let had_crowding = !crowded.is_empty();
+        let mut reinserted = forgotten;
+        reinserted.extend(
+            crowded
+                .into_iter()
+                .filter(|handle| colliders.contains(*handle)),
+        );
+        reinserted.sort_unstable_by_key(|handle| handle.into_raw_parts());
+        reinserted.dedup();
+        self.refused_pairs = 0;
+
         let first_pass = self.tree.is_empty();
 
         self.updated_colliders.clear();
@@ -98,17 +115,18 @@ impl BroadPhaseBvh {
             }
         }
         // A forgotten collider's leaf is re-inserted as brand-new too, so the traversal
-        // reports every pair it overlaps (the pair map no longer holds any of them).
-        for handle in &forgotten {
+        // reports every pair it overlaps (the pair map no longer holds any of them), and
+        // so is a crowded collider's (the pairs it holds stay).
+        for handle in &reinserted {
             let leaf_index = handle.into_raw_parts().0;
             if colliders[*handle].is_enabled() && self.tree.leaf_node(leaf_index).is_some() {
                 self.tree.remove(leaf_index);
                 forced_reinsertion = true;
             }
         }
-        // The forgotten colliders the user did not otherwise modify since the last
+        // The re-inserted colliders the user did not otherwise modify since the last
         // update: their leaves are re-inserted after the modified colliders'.
-        let forgotten_unmodified: Vec<ColliderHandle> = forgotten
+        let reinserted_unmodified: Vec<ColliderHandle> = reinserted
             .iter()
             .copied()
             .filter(|handle| {
@@ -117,10 +135,10 @@ impl BroadPhaseBvh {
                     .contains(ColliderChanges::IN_MODIFIED_SET)
             })
             .collect();
-        let is_forgotten = |handle: &ColliderHandle| {
-            forgotten
+        let is_reinserted = |handle: &ColliderHandle| {
+            reinserted
                 .binary_search_by_key(&handle.into_raw_parts().0, |h| h.into_raw_parts().0)
-                .is_ok_and(|i| forgotten[i] == *handle)
+                .is_ok_and(|i| reinserted[i] == *handle)
         };
 
         // The AABB (and margin) computation is the expensive part of the leaf-update
@@ -138,7 +156,7 @@ impl BroadPhaseBvh {
                     || collider.changes.intersects(
                         ColliderChanges::PARENT_EFFECTIVE_DOMINANCE | ColliderChanges::GROUPS,
                     )
-                    || is_forgotten(modified))
+                    || is_reinserted(modified))
             {
                 return None;
             }
@@ -166,7 +184,7 @@ impl BroadPhaseBvh {
         }
         #[cfg(not(feature = "parallel"))]
         update_workspace.extend(modified_colliders.iter().filter_map(compute_update));
-        update_workspace.extend(forgotten_unmodified.iter().filter_map(compute_update));
+        update_workspace.extend(reinserted_unmodified.iter().filter_map(compute_update));
 
         // Small change volumes relocate moved leaves via SAH re-insertion (O(log n) per leaf):
         // tree quality maintains itself and the periodic O(tree) optimizer never runs — what keeps
@@ -174,6 +192,8 @@ impl BroadPhaseBvh {
         let leaf_count = self.tree.leaf_count() as usize;
         let use_reinsert =
             self.reinsert_leaf_updates && update_workspace.len() * 16 < leaf_count && !first_pass;
+        // The number of leaves this update inserts into the tree.
+        let mut inserted_leaves = 0usize;
 
         // In-place leaf updates apply in parallel; the change-flag bookkeeping
         // below stays sequential (it's a cheap push per *changed* leaf).
@@ -203,6 +223,8 @@ impl BroadPhaseBvh {
                         if *status == BvhLeafUpdateStatus::UpdatedInPlace {
                             self.changes_since_optimize =
                                 self.changes_since_optimize.saturating_add(1);
+                        } else {
+                            inserted_leaves += 1;
                         }
                         self.updated_colliders.push(*modified);
                         self.curr_updated_leaves.push(leaf_index);
@@ -267,6 +289,7 @@ impl BroadPhaseBvh {
             // Pass 2: the structural insertions, in `update_workspace` order. Fresh
             // insertions pick their spot by SAH descent, so they never count toward the
             // optimizer's debt, and their status is always `Inserted`.
+            inserted_leaves += deferred_inserts.len();
             for i in deferred_inserts {
                 let (modified, aabb, change_detection_skin) = &update_workspace[i];
                 let leaf_index = modified.into_raw_parts().0;
@@ -334,10 +357,106 @@ impl BroadPhaseBvh {
 
         self.deferred_optimize_pending |= defer_optimize;
 
+        // The pairs the traversal reports are admitted in the order it reports them: a
+        // pair the filters keep is created unless it is overlapping and both its colliders
+        // already hold the limit's overlapping pairs
+        // (`Self::max_overlapping_pairs_per_collider`).
+        let limit = self.max_overlapping_pairs_per_collider;
+        // The margin a leaf is padded by around its collider's own box: the
+        // change-detection margin at the least (the adaptive one is never smaller) and
+        // half the prediction distance.
+        let margin = params.prediction_distance() / 2.0
+            + if Self::CHANGE_DETECTION_ENABLED {
+                Self::CHANGE_DETECTION_FACTOR * params.length_unit
+            } else {
+                0.0
+            };
+        let filter = |co1: u32, co2: u32| -> Option<(ColliderHandle, ColliderHandle)> {
+            debug_assert_ne!(co1, co2);
+            let (mut collider1, mut handle1) = colliders.get_unknown_gen(co1)?;
+            let (mut collider2, mut handle2) = colliders.get_unknown_gen(co2)?;
+
+            if co1 > co2 {
+                core::mem::swap(&mut handle1, &mut handle2);
+                core::mem::swap(&mut collider1, &mut collider2);
+            }
+
+            // Same-parent colliders never collide; keeping their pairs out of the
+            // pair map and contact graph keeps bodies with many mutually-overlapping
+            // colliders from flooding the narrow phase (issue #970). Reparenting
+            // re-discovers via the forced re-insertion pre-pass (`PARENT` above),
+            // and the narrow phase's own per-update same-parent check handles pairs
+            // whose colliders become same-parent after creation.
+            if let (Some(p1), Some(p2)) = (&collider1.parent, &collider2.parent) {
+                if p1.handle == p2.handle {
+                    return None;
+                }
+            }
+
+            // Never create a pair the narrow phase's `ActiveCollisionTypes` or
+            // collision-groups filters would drop anyway (keeps big static environments
+            // and dense group-filtered scenes from flooding the contact graph); later
+            // filter-input changes re-discover via the forced re-insertion pre-pass.
+            // NOTE: `solver_groups` must NOT be tested here: solver-filtered pairs
+            // still produce contact events.
+            let rb_type = |co: &Collider| {
+                co.parent
+                    .and_then(|p| bodies.get(p.handle))
+                    .map(|rb| rb.body_type)
+                    .unwrap_or(RigidBodyType::Fixed)
+            };
+            let rb_type1 = rb_type(collider1);
+            let rb_type2 = rb_type(collider2);
+
+            if !collider1
+                .flags
+                .active_collision_types
+                .test(rb_type1, rb_type2)
+                && !collider2
+                    .flags
+                    .active_collision_types
+                    .test(rb_type1, rb_type2)
+            {
+                return None;
+            }
+
+            if !collider1
+                .flags
+                .collision_groups
+                .test(collider2.flags.collision_groups)
+            {
+                return None;
+            }
+
+            Some((handle1, handle2))
+        };
+
+        let tree = &self.tree;
+        let mut admission = PairAdmission {
+            tree,
+            limit,
+            margin,
+            pairs: &mut self.pairs,
+            pair_adjacency: &mut self.pair_adjacency,
+            overlapping_pair_counts: &mut self.overlapping_pair_counts,
+            crowded_colliders: &mut self.crowded_colliders,
+            crowded_mask: &mut self.crowded_mask,
+            refused_pairs: &mut self.refused_pairs,
+            events,
+        };
+
         // The tree walk dominates the pair traversal, so walk it in parallel when there are
         // threads for it — parry pins the parallel walk to the sequential walk's exact pair
         // order — then pre-filter the reported pairs with read-only map probes so the
         // sequential tail only pays for genuinely new pairs.
+        //
+        // The parallel walk collects every pair it reaches before any is admitted. A step
+        // that follows one that refused pairs, or that inserts many leaves at once (a
+        // heap of bodies spawned together), can reach a number of pairs that grows with
+        // the square of the colliders involved, so it walks the tree sequentially and
+        // admits each pair as it is reached: the refused ones are never held. Both walks
+        // reach the same pairs in the same order and admit them by the same rule, so
+        // which one runs is an execution choice only.
         //
         // The probe is read-only in every build. The alternative (a sequential collector
         // updating each visited pair's timestamp, so stale-pair detection could skip it
@@ -345,125 +464,46 @@ impl BroadPhaseBvh {
         // the serialized broad-phase state: keeping it would make the two builds' snapshots
         // differ even on an identical simulation.
         #[cfg(feature = "parallel")]
-        let candidates = self
-            .tree
-            .traverse_bvtt_single_tree_parallel::<{ Self::CHANGE_DETECTION_ENABLED }>();
-
+        let walk_sequentially = limit.is_some()
+            && (had_crowding || inserted_leaves >= Self::SEQUENTIAL_WALK_INSERTIONS);
         #[cfg(not(feature = "parallel"))]
-        let candidates = {
-            // Reused across steps: the sequential walk reports through a closure, so
-            // collecting it into the same shape the parallel walk returns costs nothing
-            // beyond the (amortized) buffer.
-            let mut candidates = core::mem::take(&mut self.candidates_workspace);
-            candidates.clear();
-            self.tree
-                .traverse_bvtt_single_tree::<{ Self::CHANGE_DETECTION_ENABLED }>(
-                    &mut self.workspace,
-                    &mut |co1, co2| candidates.push((co1, co2)),
-                );
-            candidates
+        let walk_sequentially = {
+            let _ = (had_crowding, inserted_leaves);
+            true
         };
 
-        {
-            let filter_new =
-                |&(co1, co2): &(u32, u32)| -> Option<(ColliderHandle, ColliderHandle)> {
-                    debug_assert_ne!(co1, co2);
-                    let (mut collider1, mut handle1) = colliders.get_unknown_gen(co1)?;
-                    let (mut collider2, mut handle2) = colliders.get_unknown_gen(co2)?;
-
-                    if co1 > co2 {
-                        core::mem::swap(&mut handle1, &mut handle2);
-                        core::mem::swap(&mut collider1, &mut collider2);
+        if walk_sequentially {
+            tree.traverse_bvtt_single_tree::<{ Self::CHANGE_DETECTION_ENABLED }>(
+                &mut self.workspace,
+                &mut |co1, co2| {
+                    if let Some((handle1, handle2)) = filter(co1, co2) {
+                        admission.admit(handle1, handle2);
                     }
-
-                    // Same-parent colliders never collide; keeping their pairs out of the
-                    // pair map and contact graph keeps bodies with many mutually-overlapping
-                    // colliders from flooding the narrow phase (issue #970). Reparenting
-                    // re-discovers via the forced re-insertion pre-pass (`PARENT` above),
-                    // and the narrow phase's own per-update same-parent check handles pairs
-                    // whose colliders become same-parent after creation.
-                    if let (Some(p1), Some(p2)) = (&collider1.parent, &collider2.parent) {
-                        if p1.handle == p2.handle {
-                            return None;
-                        }
-                    }
-
-                    if self.pairs.contains_key(&(handle1, handle2)) {
-                        return None;
-                    }
-
-                    // Never create a pair the narrow phase's `ActiveCollisionTypes` or
-                    // collision-groups filters would drop anyway (keeps big static environments
-                    // and dense group-filtered scenes from flooding the contact graph); later
-                    // filter-input changes re-discover via the forced re-insertion pre-pass.
-                    // NOTE: `solver_groups` must NOT be tested here: solver-filtered pairs
-                    // still produce contact events.
-                    let rb_type = |co: &Collider| {
-                        co.parent
-                            .and_then(|p| bodies.get(p.handle))
-                            .map(|rb| rb.body_type)
-                            .unwrap_or(RigidBodyType::Fixed)
-                    };
-                    let rb_type1 = rb_type(collider1);
-                    let rb_type2 = rb_type(collider2);
-
-                    if !collider1
-                        .flags
-                        .active_collision_types
-                        .test(rb_type1, rb_type2)
-                        && !collider2
-                            .flags
-                            .active_collision_types
-                            .test(rb_type1, rb_type2)
-                    {
-                        return None;
-                    }
-
-                    if !collider1
-                        .flags
-                        .collision_groups
-                        .test(collider2.flags.collision_groups)
-                    {
-                        return None;
-                    }
-
-                    Some((handle1, handle2))
-                };
-
-            // rayon's ordered collect keeps the new pairs in traversal order, so the pair
-            // set, adjacency lists and emitted events stay deterministic — and identical to
-            // the sequential filter below.
-            // TODO(perf): avoid systematic `Vec` allocation.
+                },
+            );
+        } else {
             #[cfg(feature = "parallel")]
-            let new_pairs: Vec<(ColliderHandle, ColliderHandle)> = {
+            {
                 use rayon::prelude::*;
-                candidates
+                let candidates =
+                    tree.traverse_bvtt_single_tree_parallel::<{ Self::CHANGE_DETECTION_ENABLED }>();
+                // rayon's ordered collect keeps the new pairs in traversal order, so the
+                // pair set, adjacency lists and emitted events stay deterministic — and
+                // identical to the sequential walk above.
+                // TODO(perf): avoid systematic `Vec` allocation.
+                let pairs = &*admission.pairs;
+                let new_pairs: Vec<(ColliderHandle, ColliderHandle)> = candidates
                     .par_chunks(512)
-                    .flat_map_iter(|chunk| chunk.iter().filter_map(filter_new))
-                    .collect()
-            };
-            #[cfg(not(feature = "parallel"))]
-            let new_pairs: Vec<(ColliderHandle, ColliderHandle)> =
-                candidates.iter().filter_map(filter_new).collect();
-
-            for (handle1, handle2) in new_pairs {
-                let prev = self.pairs.insert((handle1, handle2), self.frame_index);
-                debug_assert!(prev.is_none());
-                self.pair_adjacency
-                    .ensure_element_exist(handle1.0, Vec::new())
-                    .push(handle2);
-                self.pair_adjacency
-                    .ensure_element_exist(handle2.0, Vec::new())
-                    .push(handle1);
-                events.push(BroadPhasePairEvent::AddPair(ColliderPair::new(
-                    handle1, handle2,
-                )));
+                    .flat_map_iter(|chunk| {
+                        chunk.iter().filter_map(|&(co1, co2)| {
+                            filter(co1, co2).filter(|pair| !pairs.contains_key(pair))
+                        })
+                    })
+                    .collect();
+                for (handle1, handle2) in new_pairs {
+                    admission.admit(handle1, handle2);
+                }
             }
-        }
-
-        #[cfg(not(feature = "parallel"))]
-        {
-            self.candidates_workspace = candidates;
         }
 
         /*
@@ -620,7 +660,10 @@ impl BroadPhaseBvh {
 
             // The `remove` check also deduplicates: the same pair can be pushed twice
             // if both its colliders changed this frame.
-            if crate::utils::hashmap_remove(&mut self.pairs, &(h0, h1)).is_some() {
+            if let Some(overlapping) = crate::utils::hashmap_remove(&mut self.pairs, &(h0, h1)) {
+                if overlapping {
+                    release_overlapping_pair(&mut self.overlapping_pair_counts, h0, h1);
+                }
                 for (ha, hb) in [(h0, h1), (h1, h0)] {
                     if let Some(others) = self.pair_adjacency.get_mut(ha.0) {
                         if let Some(pos) = others.iter().position(|h| *h == hb) {
@@ -634,6 +677,18 @@ impl BroadPhaseBvh {
                 }
             }
         }
+
+        // A removed collider's pairs are gone with it, and so is its count.
+        for handle in removed_colliders {
+            self.overlapping_pair_counts.remove(handle.0, 0);
+        }
+
+        // Ordered by index for the next update and for `crowded_colliders`.
+        for handle in &self.crowded_colliders {
+            self.crowded_mask[handle.into_raw_parts().0 as usize] = false;
+        }
+        self.crowded_colliders
+            .sort_unstable_by_key(|handle| handle.into_raw_parts());
     }
 
     /// Deletes every pair of the colliders forgotten since the last update, pushing a
@@ -658,7 +713,11 @@ impl BroadPhaseBvh {
                 } else {
                     (other, *handle)
                 };
-                if crate::utils::hashmap_remove(&mut self.pairs, &(h0, h1)).is_some() {
+                if let Some(overlapping) = crate::utils::hashmap_remove(&mut self.pairs, &(h0, h1))
+                {
+                    if overlapping {
+                        release_overlapping_pair(&mut self.overlapping_pair_counts, h0, h1);
+                    }
                     if let Some(list) = self.pair_adjacency.get_mut(other.0) {
                         if let Some(pos) = list.iter().position(|h| h == handle) {
                             list.swap_remove(pos);
@@ -676,5 +735,106 @@ impl BroadPhaseBvh {
                 .map(|(h0, h1)| BroadPhasePairEvent::DeletePair(ColliderPair::new(h0, h1))),
         );
         forgotten
+    }
+}
+
+/// Creates the pairs the broad-phase traversal reports, one at a time, under
+/// [`BroadPhaseBvh::max_overlapping_pairs_per_collider`].
+struct PairAdmission<'a> {
+    tree: &'a Bvh,
+    limit: Option<u32>,
+    margin: Real,
+    pairs: &'a mut HashMap<(ColliderHandle, ColliderHandle), bool>,
+    pair_adjacency: &'a mut Coarena<Vec<ColliderHandle>>,
+    overlapping_pair_counts: &'a mut Coarena<u32>,
+    crowded_colliders: &'a mut Vec<ColliderHandle>,
+    crowded_mask: &'a mut Vec<bool>,
+    refused_pairs: &'a mut usize,
+    events: &'a mut Vec<BroadPhasePairEvent>,
+}
+
+impl PairAdmission<'_> {
+    /// Creates the pair `(handle1, handle2)` the filters kept, unless the broad-phase
+    /// already holds it, or it is overlapping and both colliders already hold the
+    /// limit's overlapping pairs.
+    fn admit(&mut self, handle1: ColliderHandle, handle2: ColliderHandle) {
+        if self.pairs.contains_key(&(handle1, handle2)) {
+            return;
+        }
+        let overlapping = self.limit.is_some() && self.overlapping(handle1, handle2);
+        if overlapping {
+            if let Some(limit) = self.limit {
+                let count = |handle: ColliderHandle| {
+                    self.overlapping_pair_counts
+                        .get(handle.0)
+                        .copied()
+                        .unwrap_or(0)
+                };
+                if count(handle1) >= limit && count(handle2) >= limit {
+                    *self.refused_pairs += 1;
+                    self.mark_crowded(handle1);
+                    self.mark_crowded(handle2);
+                    return;
+                }
+            }
+            *self
+                .overlapping_pair_counts
+                .ensure_element_exist(handle1.0, 0) += 1;
+            *self
+                .overlapping_pair_counts
+                .ensure_element_exist(handle2.0, 0) += 1;
+        }
+
+        self.pairs.insert((handle1, handle2), overlapping);
+        self.pair_adjacency
+            .ensure_element_exist(handle1.0, Vec::new())
+            .push(handle2);
+        self.pair_adjacency
+            .ensure_element_exist(handle2.0, Vec::new())
+            .push(handle1);
+        self.events
+            .push(BroadPhasePairEvent::AddPair(ColliderPair::new(
+                handle1, handle2,
+            )));
+    }
+
+    /// Whether the two colliders' leaf boxes, each with the broad-phase's padding
+    /// taken off, overlap.
+    fn overlapping(&self, handle1: ColliderHandle, handle2: ColliderHandle) -> bool {
+        let (Some(leaf1), Some(leaf2)) = (
+            self.tree.leaf_node(handle1.into_raw_parts().0),
+            self.tree.leaf_node(handle2.into_raw_parts().0),
+        ) else {
+            return false;
+        };
+        let margin = Vector::splat(self.margin);
+        let mins = (leaf1.mins() + margin).max(leaf2.mins() + margin);
+        let maxs = (leaf1.maxs() - margin).min(leaf2.maxs() - margin);
+        mins.cmple(maxs).all()
+    }
+
+    /// Records that a pair of `handle` was refused at this update.
+    fn mark_crowded(&mut self, handle: ColliderHandle) {
+        let index = handle.into_raw_parts().0 as usize;
+        if self.crowded_mask.len() <= index {
+            self.crowded_mask.resize(index + 1, false);
+        }
+        if !self.crowded_mask[index] {
+            self.crowded_mask[index] = true;
+            self.crowded_colliders.push(handle);
+        }
+    }
+}
+
+/// Takes an overlapping pair off the counts of its two colliders.
+fn release_overlapping_pair(
+    counts: &mut Coarena<u32>,
+    handle1: ColliderHandle,
+    handle2: ColliderHandle,
+) {
+    for handle in [handle1, handle2] {
+        if let Some(count) = counts.get_mut(handle.0) {
+            *count = count.saturating_sub(1);
+        }
     }
 }
