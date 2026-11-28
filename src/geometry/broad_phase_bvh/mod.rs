@@ -105,11 +105,11 @@ pub struct BroadPhaseBvh {
     /// The most overlapping pairs two colliders may each already hold for a new
     /// overlapping pair between them to be created (default: `None`, no limit).
     ///
-    /// A pair is overlapping when the two colliders' own boxes overlap, rather than only
-    /// the margins the broad-phase pads them by (the change-detection margin and half the
-    /// prediction distance): a body resting on, against or among others overlaps the
-    /// few it touches, while a body spawned or pushed into a heap overlaps every body in
-    /// it. `N` colliders placed at one point would otherwise form `N * (N - 1) / 2`
+    /// A pair is overlapping when the boxes of the two colliders' shapes, where they
+    /// stand, overlap, rather than only the boxes the broad-phase pads with its margins
+    /// and the colliders' motion: a body resting on, against or among others overlaps
+    /// the few it touches, while a body spawned or pushed into a heap overlaps every
+    /// body in it. `N` colliders placed at one point would otherwise form `N * (N - 1) / 2`
     /// pairs, every one of them in contact, and a single step would build and solve all
     /// of them.
     ///
@@ -138,6 +138,10 @@ pub struct BroadPhaseBvh {
     /// arena index), so each crowded collider is listed once.
     #[cfg_attr(feature = "serde-serialize", serde(skip))]
     crowded_mask: Vec<bool>,
+    /// Workspace: per collider (arena index), the box of its shape where it stands and
+    /// the update (`frame_index`) it was computed at.
+    #[cfg_attr(feature = "serde-serialize", serde(skip))]
+    own_boxes: Vec<(u32, Aabb)>,
 }
 
 // TODO: would be interesting to try out:
@@ -636,6 +640,8 @@ mod test {
                 overlapping <= 8 * count,
                 "step {step}: {overlapping} overlapping pairs"
             );
+            let pairs = heap.broad_phase.pair_count();
+            assert!(pairs <= 2 * 8 * count, "step {step}: {pairs} pairs");
             let counted: u32 = heap
                 .broad_phase
                 .overlapping_pair_counts
