@@ -358,8 +358,7 @@ impl BroadPhaseBvh {
 
         self.deferred_optimize_pending |= defer_optimize;
 
-        // The pairs the traversal reports are admitted in the order it reports them: a
-        // pair the filters keep is created unless both its colliders already hold the
+        // A pair the filters keep is created unless both its colliders already hold the
         // limit's overlapping pairs (`Self::max_overlapping_pairs_per_collider`).
         let limit = self.max_overlapping_pairs_per_collider;
         let filter = |co1: u32, co2: u32| -> Option<(ColliderHandle, ColliderHandle)> {
@@ -422,7 +421,101 @@ impl BroadPhaseBvh {
             Some((handle1, handle2))
         };
 
-        let tree = &self.tree;
+        // The tree walk dominates the pair traversal, so walk it in parallel when there are
+        // threads for it — parry pins the parallel walk to the sequential walk's exact pair
+        // order — then pre-filter the reported pairs with read-only map probes so only
+        // genuinely new pairs are held.
+        //
+        // The order the walk reaches pairs in follows the tree's shape, which the updates
+        // before this one decided (the optimizer's turn, the leaves re-inserted). With no
+        // pair refused the order decides nothing but the order pairs are created in, which
+        // is what an unlimited broad-phase does. Under the limit, the order a pair is
+        // admitted in decides whether it is refused, so an update that could refuse one
+        // admits its new pairs leaf by leaf in index order instead: an update following
+        // one that refused pairs, one whose held pairs could take two colliders past the
+        // limit, and one that reaches more than `Self::MAX_HELD_NEW_PAIRS` new pairs (a
+        // heap of bodies spawned together reaches a number that grows with the square of
+        // its colliders, so the walk stops holding them there).
+        //
+        // The probe is read-only in every build. The alternative (a sequential collector
+        // updating each visited pair's timestamp, so stale-pair detection could skip it
+        // with an integer compare) cannot run concurrently, and its map writes are part of
+        // the serialized broad-phase state: keeping it would make the two builds' snapshots
+        // differ even on an identical simulation.
+        let mut new_pairs = core::mem::take(&mut self.new_pair_candidates);
+        new_pairs.clear();
+        let mut in_index_order = limit.is_some() && had_crowding;
+        if !in_index_order {
+            #[cfg(feature = "parallel")]
+            let walk_sequentially =
+                limit.is_some() && inserted_leaves >= Self::SEQUENTIAL_WALK_INSERTIONS;
+            #[cfg(not(feature = "parallel"))]
+            let walk_sequentially = {
+                let _ = inserted_leaves;
+                true
+            };
+            let pairs = &self.pairs;
+            let held = if limit.is_some() {
+                Self::MAX_HELD_NEW_PAIRS
+            } else {
+                usize::MAX
+            };
+
+            if walk_sequentially {
+                let mut overflowed = false;
+                self.tree
+                    .traverse_bvtt_single_tree::<{ Self::CHANGE_DETECTION_ENABLED }>(
+                        &mut self.workspace,
+                        &mut |co1, co2| {
+                            if overflowed {
+                                return;
+                            }
+                            if let Some(pair) = filter(co1, co2) {
+                                if !pairs.contains_key(&pair) {
+                                    if new_pairs.len() >= held {
+                                        overflowed = true;
+                                        return;
+                                    }
+                                    new_pairs.push(pair);
+                                }
+                            }
+                        },
+                    );
+                in_index_order = overflowed;
+            } else {
+                #[cfg(feature = "parallel")]
+                {
+                    use rayon::prelude::*;
+                    let candidates = self
+                        .tree
+                        .traverse_bvtt_single_tree_parallel::<{ Self::CHANGE_DETECTION_ENABLED }>();
+                    // rayon's ordered collect keeps the new pairs in traversal order, so the
+                    // pair set, adjacency lists and emitted events stay deterministic — and
+                    // identical to the sequential walk above.
+                    // TODO(perf): avoid systematic `Vec` allocation.
+                    let reported: Vec<(ColliderHandle, ColliderHandle)> = candidates
+                        .par_chunks(512)
+                        .flat_map_iter(|chunk| {
+                            chunk.iter().filter_map(|&(co1, co2)| {
+                                filter(co1, co2).filter(|pair| !pairs.contains_key(pair))
+                            })
+                        })
+                        .collect();
+                    new_pairs.extend(reported);
+                    in_index_order = limit.is_some() && new_pairs.len() > held;
+                }
+            }
+
+            if let (Some(limit), false) = (limit, in_index_order) {
+                in_index_order = could_refuse(
+                    &new_pairs,
+                    &self.overlapping_pair_counts,
+                    &mut self.new_pair_counts,
+                    limit,
+                );
+            }
+        }
+
         let mut admission = PairAdmission {
             colliders,
             limit,
@@ -437,66 +530,57 @@ impl BroadPhaseBvh {
             events,
         };
 
-        // The tree walk dominates the pair traversal, so walk it in parallel when there are
-        // threads for it — parry pins the parallel walk to the sequential walk's exact pair
-        // order — then pre-filter the reported pairs with read-only map probes so the
-        // sequential tail only pays for genuinely new pairs.
-        //
-        // The parallel walk collects every pair it reaches before any is admitted. A step
-        // that follows one that refused pairs, or that inserts many leaves at once (a
-        // heap of bodies spawned together), can reach a number of pairs that grows with
-        // the square of the colliders involved, so it walks the tree sequentially and
-        // admits each pair as it is reached: the refused ones are never held. Both walks
-        // reach the same pairs in the same order and admit them by the same rule, so
-        // which one runs is an execution choice only.
-        //
-        // The probe is read-only in every build. The alternative (a sequential collector
-        // updating each visited pair's timestamp, so stale-pair detection could skip it
-        // with an integer compare) cannot run concurrently, and its map writes are part of
-        // the serialized broad-phase state: keeping it would make the two builds' snapshots
-        // differ even on an identical simulation.
-        #[cfg(feature = "parallel")]
-        let walk_sequentially = limit.is_some()
-            && (had_crowding || inserted_leaves >= Self::SEQUENTIAL_WALK_INSERTIONS);
-        #[cfg(not(feature = "parallel"))]
-        let walk_sequentially = {
-            let _ = (had_crowding, inserted_leaves);
-            true
-        };
-
-        if walk_sequentially {
-            tree.traverse_bvtt_single_tree::<{ Self::CHANGE_DETECTION_ENABLED }>(
-                &mut self.workspace,
-                &mut |co1, co2| {
-                    if let Some((handle1, handle2)) = filter(co1, co2) {
-                        admission.admit(handle1, handle2);
-                    }
-                },
+        if in_index_order {
+            // `prev_updated_leaves` holds this update's changed leaves since the swap above.
+            let changed = &mut self.changed_leaves;
+            changed.clear();
+            changed.extend(
+                self.prev_updated_leaves
+                    .iter()
+                    .copied()
+                    .filter(|leaf| self.tree.leaf_node(*leaf).is_some()),
             );
-        } else {
-            #[cfg(feature = "parallel")]
-            {
-                use rayon::prelude::*;
-                let candidates =
-                    tree.traverse_bvtt_single_tree_parallel::<{ Self::CHANGE_DETECTION_ENABLED }>();
-                // rayon's ordered collect keeps the new pairs in traversal order, so the
-                // pair set, adjacency lists and emitted events stay deterministic — and
-                // identical to the sequential walk above.
-                // TODO(perf): avoid systematic `Vec` allocation.
-                let pairs = &*admission.pairs;
-                let new_pairs: Vec<(ColliderHandle, ColliderHandle)> = candidates
-                    .par_chunks(512)
-                    .flat_map_iter(|chunk| {
-                        chunk.iter().filter_map(|&(co1, co2)| {
-                            filter(co1, co2).filter(|pair| !pairs.contains_key(pair))
-                        })
-                    })
-                    .collect();
-                for (handle1, handle2) in new_pairs {
-                    admission.admit(handle1, handle2);
+            changed.sort_unstable();
+            changed.dedup();
+            let mask = &mut self.changed_mask;
+            if let Some(last) = changed.last() {
+                if mask.len() <= *last as usize {
+                    mask.resize(*last as usize + 1, false);
                 }
             }
+            for leaf in changed.iter() {
+                mask[*leaf as usize] = true;
+            }
+            let partners = &mut self.leaf_partners;
+            for &leaf in changed.iter() {
+                let Some(node) = self.tree.leaf_node(leaf) else {
+                    continue;
+                };
+                let aabb = node.aabb();
+                partners.clear();
+                // A pair of two changed leaves is admitted from the lower one.
+                partners.extend(self.tree.intersect_aabb(&aabb).filter(|other| {
+                    *other != leaf
+                        && !(*other < leaf && mask.get(*other as usize).copied().unwrap_or(false))
+                }));
+                partners.sort_unstable();
+                partners.dedup();
+                for &other in partners.iter() {
+                    if let Some((handle1, handle2)) = filter(leaf, other) {
+                        admission.admit(handle1, handle2);
+                    }
+                }
+            }
+            for leaf in changed.iter() {
+                mask[*leaf as usize] = false;
+            }
+        } else {
+            for (handle1, handle2) in new_pairs.drain(..) {
+                admission.admit(handle1, handle2);
+            }
         }
+        new_pairs.clear();
+        self.new_pair_candidates = new_pairs;
 
         /*
          *
@@ -809,8 +893,10 @@ impl PairAdmission<'_> {
         }
         let own = self.colliders.get(handle)?.compute_aabb();
         if self.own_boxes.len() <= index {
-            self.own_boxes
-                .resize(index + 1, (self.frame_index.wrapping_sub(1), Aabb::new_invalid()));
+            self.own_boxes.resize(
+                index + 1,
+                (self.frame_index.wrapping_sub(1), Aabb::new_invalid()),
+            );
         }
         self.own_boxes[index] = (self.frame_index, own);
         Some(own)
@@ -827,6 +913,41 @@ impl PairAdmission<'_> {
             self.crowded_colliders.push(handle);
         }
     }
+}
+
+/// Whether admitting `new_pairs` in the order given could refuse one under `limit`.
+///
+/// A pair is refused only when both its colliders already hold `limit` overlapping pairs,
+/// and a collider gains one at most per new pair reported for it: a pair whose two
+/// colliders each start below `limit` by more than the new pairs reported for them is
+/// admitted whatever the order.
+fn could_refuse(
+    new_pairs: &[(ColliderHandle, ColliderHandle)],
+    counts: &Coarena<u32>,
+    reported: &mut Vec<u32>,
+    limit: u32,
+) -> bool {
+    let index = |handle: ColliderHandle| handle.into_raw_parts().0 as usize;
+    for (handle1, handle2) in new_pairs {
+        for handle in [*handle1, *handle2] {
+            if reported.len() <= index(handle) {
+                reported.resize(index(handle) + 1, 0);
+            }
+            reported[index(handle)] += 1;
+        }
+    }
+    let may_reach = |handle: ColliderHandle| {
+        counts.get(handle.0).copied().unwrap_or(0) as u64 + reported[index(handle)] as u64
+            > limit as u64
+    };
+    let refusable = new_pairs
+        .iter()
+        .any(|(handle1, handle2)| may_reach(*handle1) && may_reach(*handle2));
+    for (handle1, handle2) in new_pairs {
+        reported[index(*handle1)] = 0;
+        reported[index(*handle2)] = 0;
+    }
+    refusable
 }
 
 /// Takes an overlapping pair off the counts of its two colliders.
