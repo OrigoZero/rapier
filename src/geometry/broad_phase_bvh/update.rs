@@ -2,7 +2,7 @@
 //! partial/full refits, deferred optimization scheduling) plus the pair
 //! creation and stale-pair removal bookkeeping.
 
-use super::{BroadPhaseBvh, BvhOptimizationStrategy};
+use super::{BroadPhaseBvh, BvhOptimizationStrategy, PairRoom};
 use crate::alloc_prelude::*;
 use crate::data::Coarena;
 use crate::dynamics::{IntegrationParameters, RigidBodySet, RigidBodyType};
@@ -450,6 +450,7 @@ impl BroadPhaseBvh {
             colliders,
             bodies,
             tree: &self.tree,
+            pairs: &self.pairs,
             pair_adjacency: &self.pair_adjacency,
             partners: &mut self.nearest_partners,
             touched: &mut self.nearest_touched,
@@ -533,15 +534,28 @@ impl BroadPhaseBvh {
                 &mut self.crowded_colliders,
             );
             taken.sort_unstable();
-            taken.dedup();
-            for (index1, index2) in taken.iter() {
-                if let Some((handle1, handle2)) = filter(*index1, *index2) {
+            let mut at = 0;
+            while at < taken.len() {
+                let (index1, index2, kept_by) = taken[at];
+                let mut next = at + 1;
+                while next < taken.len() && (taken[next].0, taken[next].1) == (index1, index2) {
+                    next += 1;
+                }
+                // Listed twice: both colliders kept it.
+                let room = if next - at > 1 {
+                    room_when_both_keep(&self.tree, index1, index2)
+                } else {
+                    kept_by
+                };
+                at = next;
+                if let Some((handle1, handle2)) = filter(index1, index2) {
                     create_pair(
                         &mut self.pairs,
                         &mut self.pair_adjacency,
                         events,
                         handle1,
                         handle2,
+                        room,
                     );
                     admitted += 1;
                 }
@@ -554,14 +568,29 @@ impl BroadPhaseBvh {
                 &mut self.crowded_mask,
                 &mut self.crowded_colliders,
             );
+            // Every pair offered fit: both its colliders kept each pair the limit holds.
             for (handle1, handle2) in new_pairs.drain(..) {
                 if !self.pairs.contains_key(&(handle1, handle2)) {
+                    let room = if limit.is_some()
+                        && limits_the_pair(
+                            body_type(colliders, bodies, handle1),
+                            body_type(colliders, bodies, handle2),
+                        ) {
+                        room_when_both_keep(
+                            &self.tree,
+                            handle1.into_raw_parts().0,
+                            handle2.into_raw_parts().0,
+                        )
+                    } else {
+                        PairRoom::Neither
+                    };
                     create_pair(
                         &mut self.pairs,
                         &mut self.pair_adjacency,
                         events,
                         handle1,
                         handle2,
+                        room,
                     );
                 }
             }
@@ -791,16 +820,17 @@ impl BroadPhaseBvh {
     }
 }
 
-/// Creates the pair `(handle1, handle2)`, recording it in the pair map and both
-/// adjacency lists and pushing its `AddPair` event.
+/// Creates the pair `(handle1, handle2)`, taking room from the collider `room` names,
+/// recording it in the pair map and both adjacency lists and pushing its `AddPair` event.
 fn create_pair(
-    pairs: &mut HashMap<(ColliderHandle, ColliderHandle), ()>,
+    pairs: &mut HashMap<(ColliderHandle, ColliderHandle), PairRoom>,
     pair_adjacency: &mut Coarena<Vec<ColliderHandle>>,
     events: &mut Vec<BroadPhasePairEvent>,
     handle1: ColliderHandle,
     handle2: ColliderHandle,
+    room: PairRoom,
 ) {
-    pairs.insert((handle1, handle2), ());
+    pairs.insert((handle1, handle2), room);
     pair_adjacency
         .ensure_element_exist(handle1.0, Vec::new())
         .push(handle2);
@@ -816,7 +846,7 @@ fn create_pair(
 /// nearest ones, as many as its room holds.
 #[derive(Clone, Default)]
 pub(super) struct KeptPartners {
-    /// The pairs the collider may still take: the limit less the pairs it holds.
+    /// The pairs the collider may still take: the limit less the pairs that take its room.
     room: u32,
     /// Whether a pair offered to it did not fit.
     overfull: bool,
@@ -831,6 +861,7 @@ struct NearestPartners<'a> {
     colliders: &'a ColliderSet,
     bodies: &'a RigidBodySet,
     tree: &'a Bvh,
+    pairs: &'a HashMap<(ColliderHandle, ColliderHandle), PairRoom>,
     pair_adjacency: &'a Coarena<Vec<ColliderHandle>>,
     partners: &'a mut Vec<KeptPartners>,
     touched: &'a mut Vec<u32>,
@@ -860,29 +891,26 @@ impl NearestPartners<'_> {
         };
         let (aabb1, aabb2) = (leaf1.aabb(), leaf2.aabb());
         let tie = pair_tie_break(index1, index2);
-        self.keep(handle1, type1, partner_key(&aabb1, &aabb2, tie, index2));
-        self.keep(handle2, type2, partner_key(&aabb2, &aabb1, tie, index1));
+        self.keep(handle1, partner_key(&aabb1, &aabb2, tie, index2));
+        self.keep(handle2, partner_key(&aabb2, &aabb1, tie, index1));
     }
 
-    /// Offers the partner `key` names to the collider `handle`, on a body of type
-    /// `own_type`.
-    fn keep(&mut self, handle: ColliderHandle, own_type: RigidBodyType, key: PartnerKey) {
+    /// Offers the partner `key` names to the collider `handle`.
+    fn keep(&mut self, handle: ColliderHandle, key: PartnerKey) {
         let index = handle.into_raw_parts().0 as usize;
         if self.partners.len() <= index {
             self.partners.resize_with(index + 1, KeptPartners::default);
         }
         let entry = &mut self.partners[index];
         if entry.kept.is_empty() && !entry.overfull {
-            let (colliders, bodies) = (self.colliders, self.bodies);
+            let pairs = self.pairs;
             let held = self
                 .pair_adjacency
                 .get(handle.0)
                 .map(|others| {
                     others
                         .iter()
-                        .filter(|other| {
-                            limits_the_pair(own_type, body_type(colliders, bodies, **other))
-                        })
+                        .filter(|other| takes_room_of(pairs, handle, **other))
                         .count()
                 })
                 .unwrap_or(0);
@@ -902,20 +930,30 @@ impl NearestPartners<'_> {
         }
     }
 
-    /// Moves the kept pairs and the pairs held to no limit into `taken` as
-    /// `(lower index, higher index)`, lists every collider a pair offered to it did not fit
+    /// Moves the kept pairs into `taken` as `(lower index, higher index, the collider that
+    /// kept it)`, a pair both colliders kept once for each, and the pairs held to no limit
+    /// with [`PairRoom::Neither`]; lists every collider a pair offered to it did not fit
     /// (`crowded`, through `mask`), and clears the workspace.
     fn drain(
         &mut self,
-        taken: &mut Vec<(u32, u32)>,
+        taken: &mut Vec<(u32, u32, PairRoom)>,
         mask: &mut Vec<bool>,
         crowded: &mut Vec<ColliderHandle>,
     ) {
-        taken.append(self.exempt);
+        taken.extend(
+            self.exempt
+                .drain(..)
+                .map(|(index1, index2)| (index1, index2, PairRoom::Neither)),
+        );
         for index in self.touched.drain(..) {
             let entry = &mut self.partners[index as usize];
             for (_, _, _, partner) in entry.kept.drain() {
-                taken.push((index.min(partner), index.max(partner)));
+                let kept_by = if index < partner {
+                    PairRoom::First
+                } else {
+                    PairRoom::Second
+                };
+                taken.push((index.min(partner), index.max(partner), kept_by));
             }
             if entry.overfull {
                 entry.overfull = false;
@@ -947,6 +985,41 @@ fn body_type(
         .and_then(|parent| bodies.get(parent.handle))
         .map(|rb| rb.body_type)
         .unwrap_or(RigidBodyType::Fixed)
+}
+
+/// Whether the pair of `handle` and `other` takes room from `handle`.
+fn takes_room_of(
+    pairs: &HashMap<(ColliderHandle, ColliderHandle), PairRoom>,
+    handle: ColliderHandle,
+    other: ColliderHandle,
+) -> bool {
+    let (key, own) = if handle.into_raw_parts().0 < other.into_raw_parts().0 {
+        ((handle, other), PairRoom::First)
+    } else {
+        ((other, handle), PairRoom::Second)
+    };
+    pairs.get(&key) == Some(&own)
+}
+
+/// Whose room a pair both its colliders kept takes: the collider whose box has the shorter
+/// diagonal, so a large body many small ones rest on keeps its room for what it meets,
+/// then the pair's [`pair_tie_break`].
+fn room_when_both_keep(tree: &Bvh, index1: u32, index2: u32) -> PairRoom {
+    let diagonal = |index| {
+        tree.leaf_node(index)
+            .map(|leaf| leaf.aabb().extents().length_squared())
+            .unwrap_or(0.0)
+    };
+    let (diagonal1, diagonal2) = (diagonal(index1), diagonal(index2));
+    if diagonal1 < diagonal2 {
+        PairRoom::First
+    } else if diagonal2 < diagonal1 {
+        PairRoom::Second
+    } else if pair_tie_break(index1, index2) & 1 == 0 {
+        PairRoom::First
+    } else {
+        PairRoom::Second
+    }
 }
 
 /// Whether [`BroadPhaseBvh::max_pairs_per_collider`] holds a pair between colliders on
