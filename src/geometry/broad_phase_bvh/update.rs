@@ -10,9 +10,9 @@ use crate::geometry::Collider;
 use crate::geometry::{
     Aabb, BroadPhasePairEvent, ColliderChanges, ColliderHandle, ColliderPair, ColliderSet,
 };
-use crate::math::Real;
-use parry::bounding_volume::BoundingVolume;
-use parry::partitioning::BvhLeafUpdateStatus;
+use crate::math::{Real, Vector};
+use alloc::collections::BinaryHeap;
+use parry::partitioning::{Bvh, BvhLeafUpdateStatus};
 use parry::utils::hashmap::HashMap;
 
 impl BroadPhaseBvh {
@@ -66,7 +66,7 @@ impl BroadPhaseBvh {
 
         // The colliders a pair was refused for at the last update are re-inserted as
         // brand-new too, keeping their pairs, so the traversal reports every pair they
-        // overlap again and a refused one is created once the limit admits it.
+        // form again and a refused one is created once one of its colliders takes it.
         let crowded = core::mem::take(&mut self.crowded_colliders);
         let had_crowding = !crowded.is_empty();
         let mut reinserted = forgotten;
@@ -358,9 +358,6 @@ impl BroadPhaseBvh {
 
         self.deferred_optimize_pending |= defer_optimize;
 
-        // A pair the filters keep is created unless both its colliders already hold the
-        // limit's overlapping pairs (`Self::max_overlapping_pairs_per_collider`).
-        let limit = self.max_overlapping_pairs_per_collider;
         let filter = |co1: u32, co2: u32| -> Option<(ColliderHandle, ColliderHandle)> {
             debug_assert_ne!(co1, co2);
             let (mut collider1, mut handle1) = colliders.get_unknown_gen(co1)?;
@@ -426,62 +423,74 @@ impl BroadPhaseBvh {
         // order — then pre-filter the reported pairs with read-only map probes so only
         // genuinely new pairs are held.
         //
-        // The order the walk reaches pairs in follows the tree's shape, which the updates
-        // before this one decided (the optimizer's turn, the leaves re-inserted). With no
-        // pair refused the order decides nothing but the order pairs are created in, which
-        // is what an unlimited broad-phase does. Under the limit, the order a pair is
-        // admitted in decides whether it is refused, so an update that could refuse one
-        // admits its new pairs leaf by leaf in index order instead: an update following
-        // one that refused pairs, one whose held pairs could take two colliders past the
-        // limit, and one that reaches more than `Self::MAX_HELD_NEW_PAIRS` new pairs (a
-        // heap of bodies spawned together reaches a number that grows with the square of
-        // its colliders, so the walk stops holding them there).
+        // Under the limit every new pair is also offered to both its colliders, each of
+        // which keeps the nearest of the pairs offered to it that fit in its room (see
+        // `Self::max_pairs_per_collider`). Which pairs those are follows from the pairs and
+        // where the colliders stand, never from the order the walk reaches them in, which
+        // the tree's shape decides (the optimizer's turn, the leaves earlier updates
+        // re-inserted). When every pair offered fits, every new pair is created in the
+        // walk's order, as an unlimited broad-phase creates them. A step that follows one
+        // that refused pairs, or that inserts many leaves at once (a heap of bodies spawned
+        // together), can reach a number of pairs that grows with the square of the
+        // colliders involved, so it walks the tree sequentially and holds at most
+        // `Self::MAX_HELD_NEW_PAIRS` of them.
         //
         // The probe is read-only in every build. The alternative (a sequential collector
         // updating each visited pair's timestamp, so stale-pair detection could skip it
         // with an integer compare) cannot run concurrently, and its map writes are part of
         // the serialized broad-phase state: keeping it would make the two builds' snapshots
         // differ even on an identical simulation.
+        let limit = self.max_pairs_per_collider;
         let mut new_pairs = core::mem::take(&mut self.new_pair_candidates);
         new_pairs.clear();
-        let mut in_index_order = limit.is_some() && had_crowding;
-        if !in_index_order {
-            #[cfg(feature = "parallel")]
-            let walk_sequentially =
-                limit.is_some() && inserted_leaves >= Self::SEQUENTIAL_WALK_INSERTIONS;
-            #[cfg(not(feature = "parallel"))]
-            let walk_sequentially = {
-                let _ = inserted_leaves;
-                true
-            };
+        let mut nearest = NearestPartners {
+            limit: limit.unwrap_or(u32::MAX),
+            colliders,
+            tree: &self.tree,
+            pair_adjacency: &self.pair_adjacency,
+            partners: &mut self.nearest_partners,
+            touched: &mut self.nearest_touched,
+            offered: 0,
+            overfull: false,
+        };
+        #[cfg(feature = "parallel")]
+        let walk_sequentially = limit.is_some()
+            && (had_crowding || inserted_leaves >= Self::SEQUENTIAL_WALK_INSERTIONS);
+        #[cfg(not(feature = "parallel"))]
+        let walk_sequentially = {
+            let _ = (had_crowding, inserted_leaves);
+            true
+        };
+        let held = if limit.is_some() {
+            Self::MAX_HELD_NEW_PAIRS
+        } else {
+            usize::MAX
+        };
+        let mut overflowed = false;
+        {
             let pairs = &self.pairs;
-            let held = if limit.is_some() {
-                Self::MAX_HELD_NEW_PAIRS
-            } else {
-                usize::MAX
+            let mut report = |pair: (ColliderHandle, ColliderHandle)| {
+                if limit.is_some() {
+                    nearest.offer(pair);
+                }
+                if new_pairs.len() < held {
+                    new_pairs.push(pair);
+                } else {
+                    overflowed = true;
+                }
             };
-
             if walk_sequentially {
-                let mut overflowed = false;
                 self.tree
                     .traverse_bvtt_single_tree::<{ Self::CHANGE_DETECTION_ENABLED }>(
                         &mut self.workspace,
                         &mut |co1, co2| {
-                            if overflowed {
-                                return;
-                            }
                             if let Some(pair) = filter(co1, co2) {
                                 if !pairs.contains_key(&pair) {
-                                    if new_pairs.len() >= held {
-                                        overflowed = true;
-                                        return;
-                                    }
-                                    new_pairs.push(pair);
+                                    report(pair);
                                 }
                             }
                         },
                     );
-                in_index_order = overflowed;
             } else {
                 #[cfg(feature = "parallel")]
                 {
@@ -501,82 +510,56 @@ impl BroadPhaseBvh {
                             })
                         })
                         .collect();
-                    new_pairs.extend(reported);
-                    in_index_order = limit.is_some() && new_pairs.len() > held;
-                }
-            }
-
-            if let (Some(limit), false) = (limit, in_index_order) {
-                in_index_order = could_refuse(
-                    &new_pairs,
-                    &self.overlapping_pair_counts,
-                    &mut self.new_pair_counts,
-                    limit,
-                );
-            }
-        }
-
-        let mut admission = PairAdmission {
-            colliders,
-            limit,
-            frame_index: self.frame_index,
-            own_boxes: &mut self.own_boxes,
-            pairs: &mut self.pairs,
-            pair_adjacency: &mut self.pair_adjacency,
-            overlapping_pair_counts: &mut self.overlapping_pair_counts,
-            crowded_colliders: &mut self.crowded_colliders,
-            crowded_mask: &mut self.crowded_mask,
-            refused_pairs: &mut self.refused_pairs,
-            events,
-        };
-
-        if in_index_order {
-            // `prev_updated_leaves` holds this update's changed leaves since the swap above.
-            let changed = &mut self.changed_leaves;
-            changed.clear();
-            changed.extend(
-                self.prev_updated_leaves
-                    .iter()
-                    .copied()
-                    .filter(|leaf| self.tree.leaf_node(*leaf).is_some()),
-            );
-            changed.sort_unstable();
-            changed.dedup();
-            let mask = &mut self.changed_mask;
-            if let Some(last) = changed.last() {
-                if mask.len() <= *last as usize {
-                    mask.resize(*last as usize + 1, false);
-                }
-            }
-            for leaf in changed.iter() {
-                mask[*leaf as usize] = true;
-            }
-            let partners = &mut self.leaf_partners;
-            for &leaf in changed.iter() {
-                let Some(node) = self.tree.leaf_node(leaf) else {
-                    continue;
-                };
-                let aabb = node.aabb();
-                partners.clear();
-                // A pair of two changed leaves is admitted from the lower one.
-                partners.extend(self.tree.intersect_aabb(&aabb).filter(|other| {
-                    *other != leaf
-                        && !(*other < leaf && mask.get(*other as usize).copied().unwrap_or(false))
-                }));
-                partners.sort_unstable();
-                partners.dedup();
-                for &other in partners.iter() {
-                    if let Some((handle1, handle2)) = filter(leaf, other) {
-                        admission.admit(handle1, handle2);
+                    for pair in reported {
+                        report(pair);
                     }
                 }
             }
-            for leaf in changed.iter() {
-                mask[*leaf as usize] = false;
+        }
+
+        if limit.is_some() && (nearest.overfull || overflowed) {
+            // The pairs each collider kept, created in index order.
+            let mut admitted = 0usize;
+            let mut taken = core::mem::take(&mut self.taken_pairs);
+            taken.clear();
+            let offered = nearest.offered;
+            nearest.drain(
+                &mut taken,
+                &mut self.crowded_mask,
+                &mut self.crowded_colliders,
+            );
+            taken.sort_unstable();
+            taken.dedup();
+            for (index1, index2) in taken.iter() {
+                if let Some((handle1, handle2)) = filter(*index1, *index2) {
+                    create_pair(
+                        &mut self.pairs,
+                        &mut self.pair_adjacency,
+                        events,
+                        handle1,
+                        handle2,
+                    );
+                    admitted += 1;
+                }
             }
+            self.refused_pairs = offered - admitted;
+            self.taken_pairs = taken;
         } else {
+            nearest.drain(
+                &mut Vec::new(),
+                &mut self.crowded_mask,
+                &mut self.crowded_colliders,
+            );
             for (handle1, handle2) in new_pairs.drain(..) {
-                admission.admit(handle1, handle2);
+                if !self.pairs.contains_key(&(handle1, handle2)) {
+                    create_pair(
+                        &mut self.pairs,
+                        &mut self.pair_adjacency,
+                        events,
+                        handle1,
+                        handle2,
+                    );
+                }
             }
         }
         new_pairs.clear();
@@ -736,10 +719,7 @@ impl BroadPhaseBvh {
 
             // The `remove` check also deduplicates: the same pair can be pushed twice
             // if both its colliders changed this frame.
-            if let Some(overlapping) = crate::utils::hashmap_remove(&mut self.pairs, &(h0, h1)) {
-                if overlapping {
-                    release_overlapping_pair(&mut self.overlapping_pair_counts, h0, h1);
-                }
+            if crate::utils::hashmap_remove(&mut self.pairs, &(h0, h1)).is_some() {
                 for (ha, hb) in [(h0, h1), (h1, h0)] {
                     if let Some(others) = self.pair_adjacency.get_mut(ha.0) {
                         if let Some(pos) = others.iter().position(|h| *h == hb) {
@@ -752,11 +732,6 @@ impl BroadPhaseBvh {
                     events.push(BroadPhasePairEvent::DeletePair(ColliderPair::new(h0, h1)));
                 }
             }
-        }
-
-        // A removed collider's pairs are gone with it, and so is its count.
-        for handle in removed_colliders {
-            self.overlapping_pair_counts.remove(handle.0, 0);
         }
 
         // Ordered by index for the next update and for `crowded_colliders`.
@@ -789,11 +764,7 @@ impl BroadPhaseBvh {
                 } else {
                     (other, *handle)
                 };
-                if let Some(overlapping) = crate::utils::hashmap_remove(&mut self.pairs, &(h0, h1))
-                {
-                    if overlapping {
-                        release_overlapping_pair(&mut self.overlapping_pair_counts, h0, h1);
-                    }
+                if crate::utils::hashmap_remove(&mut self.pairs, &(h0, h1)).is_some() {
                     if let Some(list) = self.pair_adjacency.get_mut(other.0) {
                         if let Some(pos) = list.iter().position(|h| h == handle) {
                             list.swap_remove(pos);
@@ -814,151 +785,144 @@ impl BroadPhaseBvh {
     }
 }
 
-/// Creates the pairs the broad-phase traversal reports, one at a time, under
-/// [`BroadPhaseBvh::max_overlapping_pairs_per_collider`].
-struct PairAdmission<'a> {
-    colliders: &'a ColliderSet,
-    limit: Option<u32>,
-    frame_index: u32,
-    own_boxes: &'a mut Vec<(u32, Aabb)>,
-    pairs: &'a mut HashMap<(ColliderHandle, ColliderHandle), bool>,
-    pair_adjacency: &'a mut Coarena<Vec<ColliderHandle>>,
-    overlapping_pair_counts: &'a mut Coarena<u32>,
-    crowded_colliders: &'a mut Vec<ColliderHandle>,
-    crowded_mask: &'a mut Vec<bool>,
-    refused_pairs: &'a mut usize,
-    events: &'a mut Vec<BroadPhasePairEvent>,
-}
-
-impl PairAdmission<'_> {
-    /// Creates the pair `(handle1, handle2)` the filters kept, unless the broad-phase
-    /// already holds it, or both colliders already hold the limit's overlapping pairs.
-    fn admit(&mut self, handle1: ColliderHandle, handle2: ColliderHandle) {
-        if self.pairs.contains_key(&(handle1, handle2)) {
-            return;
-        }
-        if let Some(limit) = self.limit {
-            let count = |handle: ColliderHandle| {
-                self.overlapping_pair_counts
-                    .get(handle.0)
-                    .copied()
-                    .unwrap_or(0)
-            };
-            if count(handle1) >= limit && count(handle2) >= limit {
-                *self.refused_pairs += 1;
-                self.mark_crowded(handle1);
-                self.mark_crowded(handle2);
-                return;
-            }
-        }
-        let overlapping = self.limit.is_some() && self.overlapping(handle1, handle2);
-        if overlapping {
-            *self
-                .overlapping_pair_counts
-                .ensure_element_exist(handle1.0, 0) += 1;
-            *self
-                .overlapping_pair_counts
-                .ensure_element_exist(handle2.0, 0) += 1;
-        }
-
-        self.pairs.insert((handle1, handle2), overlapping);
-        self.pair_adjacency
-            .ensure_element_exist(handle1.0, Vec::new())
-            .push(handle2);
-        self.pair_adjacency
-            .ensure_element_exist(handle2.0, Vec::new())
-            .push(handle1);
-        self.events
-            .push(BroadPhasePairEvent::AddPair(ColliderPair::new(
-                handle1, handle2,
-            )));
-    }
-
-    /// Whether the two colliders' own boxes (their shapes' boxes where they stand,
-    /// without the margins the broad-phase pads its leaves by) overlap.
-    fn overlapping(&mut self, handle1: ColliderHandle, handle2: ColliderHandle) -> bool {
-        match (self.own_box(handle1), self.own_box(handle2)) {
-            (Some(box1), Some(box2)) => box1.intersects(&box2),
-            _ => false,
-        }
-    }
-
-    /// The box of the collider's shape where it stands, computed once per update.
-    fn own_box(&mut self, handle: ColliderHandle) -> Option<Aabb> {
-        let index = handle.into_raw_parts().0 as usize;
-        if let Some((frame, own)) = self.own_boxes.get(index) {
-            if *frame == self.frame_index {
-                return Some(*own);
-            }
-        }
-        let own = self.colliders.get(handle)?.compute_aabb();
-        if self.own_boxes.len() <= index {
-            self.own_boxes.resize(
-                index + 1,
-                (self.frame_index.wrapping_sub(1), Aabb::new_invalid()),
-            );
-        }
-        self.own_boxes[index] = (self.frame_index, own);
-        Some(own)
-    }
-
-    /// Records that a pair of `handle` was refused at this update.
-    fn mark_crowded(&mut self, handle: ColliderHandle) {
-        let index = handle.into_raw_parts().0 as usize;
-        if self.crowded_mask.len() <= index {
-            self.crowded_mask.resize(index + 1, false);
-        }
-        if !self.crowded_mask[index] {
-            self.crowded_mask[index] = true;
-            self.crowded_colliders.push(handle);
-        }
-    }
-}
-
-/// Whether admitting `new_pairs` in the order given could refuse one under `limit`.
-///
-/// A pair is refused only when both its colliders already hold `limit` overlapping pairs,
-/// and a collider gains one at most per new pair reported for it: a pair whose two
-/// colliders each start below `limit` by more than the new pairs reported for them is
-/// admitted whatever the order.
-fn could_refuse(
-    new_pairs: &[(ColliderHandle, ColliderHandle)],
-    counts: &Coarena<u32>,
-    reported: &mut Vec<u32>,
-    limit: u32,
-) -> bool {
-    let index = |handle: ColliderHandle| handle.into_raw_parts().0 as usize;
-    for (handle1, handle2) in new_pairs {
-        for handle in [*handle1, *handle2] {
-            if reported.len() <= index(handle) {
-                reported.resize(index(handle) + 1, 0);
-            }
-            reported[index(handle)] += 1;
-        }
-    }
-    let may_reach = |handle: ColliderHandle| {
-        counts.get(handle.0).copied().unwrap_or(0) as u64 + reported[index(handle)] as u64
-            > limit as u64
-    };
-    let refusable = new_pairs
-        .iter()
-        .any(|(handle1, handle2)| may_reach(*handle1) && may_reach(*handle2));
-    for (handle1, handle2) in new_pairs {
-        reported[index(*handle1)] = 0;
-        reported[index(*handle2)] = 0;
-    }
-    refusable
-}
-
-/// Takes an overlapping pair off the counts of its two colliders.
-fn release_overlapping_pair(
-    counts: &mut Coarena<u32>,
+/// Creates the pair `(handle1, handle2)`, recording it in the pair map and both
+/// adjacency lists and pushing its `AddPair` event.
+fn create_pair(
+    pairs: &mut HashMap<(ColliderHandle, ColliderHandle), ()>,
+    pair_adjacency: &mut Coarena<Vec<ColliderHandle>>,
+    events: &mut Vec<BroadPhasePairEvent>,
     handle1: ColliderHandle,
     handle2: ColliderHandle,
 ) {
-    for handle in [handle1, handle2] {
-        if let Some(count) = counts.get_mut(handle.0) {
-            *count = count.saturating_sub(1);
+    pairs.insert((handle1, handle2), ());
+    pair_adjacency
+        .ensure_element_exist(handle1.0, Vec::new())
+        .push(handle2);
+    pair_adjacency
+        .ensure_element_exist(handle2.0, Vec::new())
+        .push(handle1);
+    events.push(BroadPhasePairEvent::AddPair(ColliderPair::new(
+        handle1, handle2,
+    )));
+}
+
+/// The partners one collider keeps of the new pairs offered to it at one update: the
+/// nearest ones, as many as its room holds.
+#[derive(Clone, Default)]
+pub(super) struct KeptPartners {
+    /// The pairs the collider may still take: the limit less the pairs it holds.
+    room: u32,
+    /// Whether a pair offered to it did not fit.
+    overfull: bool,
+    /// The kept partners, the farthest on top, by [`partner_key`].
+    kept: BinaryHeap<PartnerKey>,
+}
+
+/// Offers each new pair to both its colliders under
+/// [`BroadPhaseBvh::max_pairs_per_collider`].
+struct NearestPartners<'a> {
+    limit: u32,
+    colliders: &'a ColliderSet,
+    tree: &'a Bvh,
+    pair_adjacency: &'a Coarena<Vec<ColliderHandle>>,
+    partners: &'a mut Vec<KeptPartners>,
+    touched: &'a mut Vec<u32>,
+    /// The number of pairs offered.
+    offered: usize,
+    /// Whether a pair offered to some collider did not fit.
+    overfull: bool,
+}
+
+impl NearestPartners<'_> {
+    fn offer(&mut self, (handle1, handle2): (ColliderHandle, ColliderHandle)) {
+        self.offered += 1;
+        let index1 = handle1.into_raw_parts().0;
+        let index2 = handle2.into_raw_parts().0;
+        let (Some(leaf1), Some(leaf2)) = (self.tree.leaf_node(index1), self.tree.leaf_node(index2))
+        else {
+            return;
+        };
+        let (aabb1, aabb2) = (leaf1.aabb(), leaf2.aabb());
+        self.keep(handle1, partner_key(&aabb1, &aabb2, index2));
+        self.keep(handle2, partner_key(&aabb2, &aabb1, index1));
+    }
+
+    /// Offers the partner `key` names to the collider `handle`.
+    fn keep(&mut self, handle: ColliderHandle, key: PartnerKey) {
+        let index = handle.into_raw_parts().0 as usize;
+        if self.partners.len() <= index {
+            self.partners.resize_with(index + 1, KeptPartners::default);
+        }
+        let entry = &mut self.partners[index];
+        if entry.kept.is_empty() && !entry.overfull {
+            let held = self
+                .pair_adjacency
+                .get(handle.0)
+                .map(|others| others.len())
+                .unwrap_or(0);
+            entry.room = self.limit.saturating_sub(held as u32);
+            self.touched.push(index as u32);
+        }
+        if entry.room == 0 {
+            entry.overfull = true;
+            self.overfull = true;
+            return;
+        }
+        entry.kept.push(key);
+        if entry.kept.len() > entry.room as usize {
+            entry.kept.pop();
+            entry.overfull = true;
+            self.overfull = true;
         }
     }
+
+    /// Moves the kept pairs into `taken` as `(lower index, higher index)`, lists every
+    /// collider a pair offered to it did not fit (`crowded`, through `mask`), and clears
+    /// the workspace.
+    fn drain(
+        &mut self,
+        taken: &mut Vec<(u32, u32)>,
+        mask: &mut Vec<bool>,
+        crowded: &mut Vec<ColliderHandle>,
+    ) {
+        for index in self.touched.drain(..) {
+            let entry = &mut self.partners[index as usize];
+            for (_, _, partner) in entry.kept.drain() {
+                taken.push((index.min(partner), index.max(partner)));
+            }
+            if entry.overfull {
+                entry.overfull = false;
+                if mask.len() <= index as usize {
+                    mask.resize(index as usize + 1, false);
+                }
+                if !mask[index as usize] {
+                    mask[index as usize] = true;
+                    if let Some((_, handle)) = self.colliders.get_unknown_gen(index) {
+                        crowded.push(handle);
+                    }
+                }
+            }
+            entry.room = 0;
+        }
+    }
+}
+
+/// How near a partner is to a collider, nearest first: how far the partner's box lies
+/// from the collider's center, then how far apart the two centers are, then the
+/// partner's index. Non-negative floats order as their bits do.
+type PartnerKey = (u64, u64, u32);
+
+/// The [`PartnerKey`] of the collider whose box is `other` (at index `other_index`) for
+/// the collider whose box is `own`.
+fn partner_key(own: &Aabb, other: &Aabb, other_index: u32) -> PartnerKey {
+    let center = own.center();
+    let outside = (other.mins - center)
+        .max(center - other.maxs)
+        .max(Vector::ZERO);
+    let apart = other.center() - center;
+    (
+        u64::from(outside.length_squared().to_bits()),
+        u64::from(apart.length_squared().to_bits()),
+        other_index,
+    )
 }
