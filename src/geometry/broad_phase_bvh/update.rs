@@ -843,8 +843,9 @@ impl NearestPartners<'_> {
             return;
         };
         let (aabb1, aabb2) = (leaf1.aabb(), leaf2.aabb());
-        self.keep(handle1, partner_key(&aabb1, &aabb2, index2));
-        self.keep(handle2, partner_key(&aabb2, &aabb1, index1));
+        let tie = pair_tie_break(index1, index2);
+        self.keep(handle1, partner_key(&aabb1, &aabb2, tie, index2));
+        self.keep(handle2, partner_key(&aabb2, &aabb1, tie, index1));
     }
 
     /// Offers the partner `key` names to the collider `handle`.
@@ -887,7 +888,7 @@ impl NearestPartners<'_> {
     ) {
         for index in self.touched.drain(..) {
             let entry = &mut self.partners[index as usize];
-            for (_, _, partner) in entry.kept.drain() {
+            for (_, _, _, partner) in entry.kept.drain() {
                 taken.push((index.min(partner), index.max(partner)));
             }
             if entry.overfull {
@@ -908,13 +909,26 @@ impl NearestPartners<'_> {
 }
 
 /// How near a partner is to a collider, nearest first: how far the partner's box lies
-/// from the collider's center, then how far apart the two centers are, then the
-/// partner's index. Non-negative floats order as their bits do.
-type PartnerKey = (u64, u64, u32);
+/// from the collider's center, then how far apart the two centers are, then the pair's
+/// [`pair_tie_break`], then the partner's index. Non-negative floats order as their
+/// bits do.
+type PartnerKey = (u64, u64, u64, u32);
+
+/// A value of the pair `index1`, `index2` alone (the same from either side) that orders
+/// partners standing equally near: colliders spawned at one point keep partners spread
+/// over the whole heap rather than every one keeping the lowest indices, which would
+/// hand a few colliders a pair with every other.
+fn pair_tie_break(index1: u32, index2: u32) -> u64 {
+    let mut x = (u64::from(index1.min(index2)) << 32) | u64::from(index1.max(index2));
+    // splitmix64's finalizer.
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^ (x >> 31)
+}
 
 /// The [`PartnerKey`] of the collider whose box is `other` (at index `other_index`) for
-/// the collider whose box is `own`.
-fn partner_key(own: &Aabb, other: &Aabb, other_index: u32) -> PartnerKey {
+/// the collider whose box is `own`, with the pair's `tie` break.
+fn partner_key(own: &Aabb, other: &Aabb, tie: u64, other_index: u32) -> PartnerKey {
     let center = own.center();
     let outside = (other.mins - center)
         .max(center - other.maxs)
@@ -923,6 +937,7 @@ fn partner_key(own: &Aabb, other: &Aabb, other_index: u32) -> PartnerKey {
     (
         u64::from(outside.length_squared().to_bits()),
         u64::from(apart.length_squared().to_bits()),
+        tie,
         other_index,
     )
 }
