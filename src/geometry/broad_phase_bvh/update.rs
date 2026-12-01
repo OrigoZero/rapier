@@ -866,7 +866,7 @@ struct NearestPartners<'a> {
     partners: &'a mut Vec<KeptPartners>,
     touched: &'a mut Vec<u32>,
     /// The new pairs held to no limit, as `(lower index, higher index)`: each joins a
-    /// dynamic body to a fixed or kinematic one (see [`limits_the_pair`]).
+    /// dynamic body to a fixed one (see [`limits_the_pair`]).
     exempt: &'a mut Vec<(u32, u32)>,
     /// The number of pairs offered.
     offered: usize,
@@ -1023,12 +1023,16 @@ fn room_when_both_keep(tree: &Bvh, index1: u32, index2: u32) -> PairRoom {
 }
 
 /// Whether [`BroadPhaseBvh::max_pairs_per_collider`] holds a pair between colliders on
-/// bodies of these types: every pair but one that joins a dynamic body to a fixed or
-/// kinematic one (a floor, a wall, a moving platform, a trigger volume), which is always
-/// created and takes no collider's room, so a dynamic body is never refused what it rests
-/// on or moves against, however many other bodies rest on it or on that.
+/// bodies of these types: every pair but one that joins a dynamic body to a fixed one
+/// (the ground, a wall, a static prop, a collider with no body), which is always created
+/// and takes no collider's room, so a dynamic body is never refused what it rests on,
+/// however many other bodies rest there or on it. A kinematic body moves, and as many of
+/// them can stand at one point as dynamic bodies can (another peer's replicas of a heap
+/// of dynamic bodies are kinematic bodies), so a pair with one is held like a pair of two
+/// dynamic bodies: a body resting on a kinematic platform takes the pair into its own
+/// room, which leaves the platform's room free however many bodies it carries.
 fn limits_the_pair(type1: RigidBodyType, type2: RigidBodyType) -> bool {
-    type1.is_dynamic() == type2.is_dynamic()
+    !(type1.is_dynamic() && type2.is_fixed() || type1.is_fixed() && type2.is_dynamic())
 }
 
 /// How near a partner is to a collider, nearest first: how far the partner's box lies
