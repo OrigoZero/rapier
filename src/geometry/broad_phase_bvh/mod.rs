@@ -108,11 +108,13 @@ pub struct BroadPhaseBvh {
     /// every other one, and would otherwise form `N * (N - 1) / 2` pairs, every one of
     /// them in contact, so that a single step builds and solves all of them.
     ///
-    /// A pair that joins a dynamic body to a fixed or kinematic one (a floor, a wall, a
-    /// moving platform, a trigger volume) is always created and takes no collider's room,
-    /// so a dynamic body is never refused what it rests on or moves against, however many
-    /// other bodies rest on it or on that. The limit holds every other pair: between two
-    /// dynamic bodies, and between two bodies neither of which is dynamic.
+    /// A pair that joins a dynamic body to a fixed one (the ground, a wall, a static prop,
+    /// a collider with no body) is always created and takes no collider's room, so a
+    /// dynamic body is never refused what it rests on, however many other bodies rest
+    /// there or on it. The limit holds every other pair: between two moving bodies,
+    /// dynamic or kinematic (as many kinematic bodies can stand at one point as dynamic
+    /// ones: another peer's replicas of a heap of dynamic bodies are kinematic), and
+    /// between two bodies neither of which is dynamic.
     ///
     /// With a limit `k`, each new pair the limit holds is offered to both its colliders. A
     /// collider whose room holds `h` pairs keeps the `k - h` nearest of the pairs offered
@@ -676,6 +678,87 @@ mod test {
                 assert_eq!(heap.narrow_phase.contact_pairs().count(), pairs);
             }
         }
+    }
+
+    /// Dynamic boxes spawned at one point among as many kinematic boxes (another peer's
+    /// replicas of a heap spawned there) form a pair with every kinematic box without a
+    /// limit, and at most the limit's pairs per box with one: a pair with a kinematic
+    /// body is held like a pair of two dynamic bodies, so the pairs grow with the boxes,
+    /// not with the product of the two heaps.
+    #[test]
+    fn a_heap_among_as_many_kinematic_bodies_holds_at_most_the_limit_of_pairs_each() {
+        let count = 120;
+        let limit = 8;
+        for with_limit in [None, Some(limit)] {
+            let mut heap = Heap::new(with_limit);
+            for _ in 0..count {
+                heap.add_box(Vector::new(0.0, 5.0, 0.0));
+                let body = heap.bodies.insert(
+                    RigidBodyBuilder::kinematic_position_based()
+                        .translation(Vector::new(0.0, 5.0, 0.0)),
+                );
+                heap.colliders.insert_with_parent(
+                    ColliderBuilder::cuboid(0.5, 0.5, 0.5),
+                    body,
+                    &mut heap.bodies,
+                );
+            }
+            heap.step();
+            let pairs = heap.broad_phase.pair_count();
+            if with_limit.is_none() {
+                assert_eq!(pairs, count * (count - 1) / 2 + count * count);
+            } else {
+                assert!(
+                    pairs <= limit as usize * 2 * count,
+                    "{pairs} pairs for {count} dynamic and {count} kinematic boxes under a limit of {limit}"
+                );
+                assert!(heap.broad_phase.refused_pairs() > 0);
+            }
+        }
+    }
+
+    /// A kinematic platform carrying more boxes than the limit lifts every one of them:
+    /// each box takes its pair with the platform into its own room, which leaves the
+    /// platform's free.
+    #[test]
+    fn a_kinematic_platform_carrying_more_bodies_than_the_limit_lifts_every_one() {
+        let limit = 64;
+        let mut heap = Heap::new(Some(limit));
+        let platform = heap.bodies.insert(
+            RigidBodyBuilder::kinematic_velocity_based().linvel(Vector::new(0.0, 1.0, 0.0)),
+        );
+        heap.colliders.insert_with_parent(
+            ColliderBuilder::cuboid(2.5, 0.1, 2.5),
+            platform,
+            &mut heap.bodies,
+        );
+        let mut boxes = Vec::new();
+        for i in 0..100 {
+            let at = Vector::new(
+                -2.25 + (i % 10) as f32 * 0.5,
+                0.2,
+                -2.25 + (i / 10) as f32 * 0.5,
+            );
+            boxes.push(heap.add_body(at, ColliderBuilder::cuboid(0.1, 0.1, 0.1), Vector::ZERO));
+        }
+        let mut most_carried = 0;
+        let mut lowest_above = f32::MAX;
+        for _ in 0..120 {
+            heap.step();
+            most_carried = most_carried.max(heap.pairs_of(platform));
+            let top = heap.bodies[platform].translation().y + 0.1;
+            for body in &boxes {
+                lowest_above = lowest_above.min(heap.bodies[*body].translation().y - top);
+            }
+        }
+        assert!(
+            most_carried > limit as usize,
+            "the platform held {most_carried} pairs"
+        );
+        assert!(
+            lowest_above > 0.05,
+            "a box, 0.1 tall below its center, stood {lowest_above} above the platform's top"
+        );
     }
 
     /// The heap spreads under the limit, holding at most the limit's pairs per box at
