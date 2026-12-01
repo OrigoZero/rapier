@@ -31,9 +31,8 @@ pub struct BroadPhaseBvh {
             deserialize_with = "crate::utils::serde::deserialize_from_vec_tuple"
         )
     )]
-    /// Every pair the broad-phase holds, with whether it is overlapping (see
-    /// [`Self::max_overlapping_pairs_per_collider`]).
-    pairs: HashMap<(ColliderHandle, ColliderHandle), bool>,
+    /// Every pair the broad-phase holds.
+    pairs: HashMap<(ColliderHandle, ColliderHandle), ()>,
     /// For each collider, the other colliders it currently forms a pair with. Lets
     /// stale-pair detection examine only pairs adjacent to changed colliders instead of
     /// re-scanning the whole `pairs` map (a pair can only stop overlapping if one side changed).
@@ -102,70 +101,52 @@ pub struct BroadPhaseBvh {
     /// ones.
     #[cfg_attr(feature = "serde-serialize", serde(default))]
     forgotten_colliders: Vec<ColliderHandle>,
-    /// The most overlapping pairs two colliders may each already hold for a new pair
-    /// between them to be created (default: `None`, no limit).
+    /// The most pairs a collider takes for itself (default: `None`, no limit).
     ///
-    /// A pair is overlapping when the boxes of the two colliders' shapes, where they
-    /// stand, overlap, rather than only the boxes the broad-phase pads with its margins
-    /// and the colliders' motion: a body resting on, against or among others overlaps
-    /// the few it touches, while a body spawned or pushed into a heap overlaps every
-    /// body in it. `N` colliders placed at one point would otherwise form `N * (N - 1) /
-    /// 2` pairs, every one of them in contact, and a single step would build and solve
-    /// all of them.
+    /// `N` colliders placed at one point (a heap of bodies spawned together) each overlap
+    /// every other one, and would otherwise form `N * (N - 1) / 2` pairs, every one of
+    /// them in contact, so that a single step builds and solves all of them.
     ///
-    /// With a limit `k`, a collider holding `k` overlapping pairs is crowded, and no new
-    /// pair is created between two crowded colliders, so every overlapping pair the
-    /// broad-phase holds has a collider that held fewer than `k` when it was created: at
-    /// most `k` overlapping pairs per collider in all, and the pairs only the margins
-    /// bring together go to the colliders that are not crowded. A collider overlapping
-    /// many colliders that overlap few (a floor under a heap of props, a trigger volume)
-    /// keeps every pair with them. A refused pair is reported by [`Self::refused_pairs`]
-    /// and its two colliders by [`Self::crowded_colliders`]; their leaves are re-inserted
-    /// at the next update, so the pair is created as soon as one of them holds fewer than
-    /// `k`.
-    ///
-    /// Which pairs an update refuses follows from the colliders, their boxes and the
-    /// pairs already held, never from the shape the tree was left in by earlier updates:
-    /// an update that could refuse a pair admits its new pairs leaf by leaf in index
-    /// order, each leaf's partners in index order, so a heap spawned again in the same
-    /// world, or in another world holding the same colliders, steps to the same bits.
+    /// With a limit `k`, each new pair an update finds is offered to both its colliders.
+    /// A collider holding `h` pairs keeps the `k - h` nearest of the pairs offered to it
+    /// (nearest by how far the other collider's box lies from its center, then by how far
+    /// apart the centers are, then by the other collider's index), and a pair is created
+    /// when either of its colliders keeps it. Every pair a collider keeps comes out of its
+    /// own room, so the broad-phase holds at most `k` pairs per collider in all, and a
+    /// collider that takes no more than its room (a floor under a heap of props, a
+    /// trigger volume, a body resting among a few others) has every pair offered to it
+    /// created. Which pairs are created follows from the pairs and where the colliders
+    /// stand, never from the shape the tree was left in by earlier updates, so a heap
+    /// spawned again in the same world, or in another world holding the same colliders,
+    /// steps to the same bits. A refused pair is reported by [`Self::refused_pairs`] and
+    /// the colliders it did not fit by [`Self::crowded_colliders`]; their leaves are
+    /// re-inserted at the next update, so the pair is created once one of them has room
+    /// for it.
     #[cfg_attr(feature = "serde-serialize", serde(default))]
-    pub max_overlapping_pairs_per_collider: Option<u32>,
-    /// For each collider, the number of overlapping pairs it holds.
-    #[cfg_attr(feature = "serde-serialize", serde(default))]
-    overlapping_pair_counts: Coarena<u32>,
-    /// The colliders an overlapping pair was refused for at the last update, ordered by
+    pub max_pairs_per_collider: Option<u32>,
+    /// The colliders a pair offered to them did not fit at the last update, ordered by
     /// index.
     #[cfg_attr(feature = "serde-serialize", serde(default))]
     crowded_colliders: Vec<ColliderHandle>,
     /// The number of pairs the last update refused.
     #[cfg_attr(feature = "serde-serialize", serde(skip))]
     refused_pairs: usize,
-    /// Workspace: per-collider "a pair of it was refused at this update" bit (collider
-    /// arena index), so each crowded collider is listed once.
+    /// Workspace: per-collider "listed in `crowded_colliders`" bit (collider arena index).
     #[cfg_attr(feature = "serde-serialize", serde(skip))]
     crowded_mask: Vec<bool>,
-    /// Workspace: per collider (arena index), the box of its shape where it stands and
-    /// the update (`frame_index`) it was computed at.
-    #[cfg_attr(feature = "serde-serialize", serde(skip))]
-    own_boxes: Vec<(u32, Aabb)>,
     /// Workspace: the new pairs the pair traversal reported, in the order it reported
-    /// them.
+    /// them, at most [`Self::MAX_HELD_NEW_PAIRS`] under the limit.
     #[cfg_attr(feature = "serde-serialize", serde(skip))]
     new_pair_candidates: Vec<(ColliderHandle, ColliderHandle)>,
-    /// Workspace: per collider (arena index), the new pairs reported for it at this
-    /// update.
+    /// Workspace: per collider (arena index), the partners it keeps at this update.
     #[cfg_attr(feature = "serde-serialize", serde(skip))]
-    new_pair_counts: Vec<u32>,
-    /// Workspace: the leaves this update changed, ordered by index, and a per-leaf bit
-    /// marking them, for the admission in index order.
+    nearest_partners: Vec<update::KeptPartners>,
+    /// Workspace: the colliders `nearest_partners` holds partners for.
     #[cfg_attr(feature = "serde-serialize", serde(skip))]
-    changed_leaves: Vec<u32>,
+    nearest_touched: Vec<u32>,
+    /// Workspace: the pairs the colliders kept, as `(lower index, higher index)`.
     #[cfg_attr(feature = "serde-serialize", serde(skip))]
-    changed_mask: Vec<bool>,
-    /// Workspace: one changed leaf's partners in the admission in index order.
-    #[cfg_attr(feature = "serde-serialize", serde(skip))]
-    leaf_partners: Vec<u32>,
+    taken_pairs: Vec<(u32, u32)>,
 }
 
 // TODO: would be interesting to try out:
@@ -223,7 +204,7 @@ impl DeferredBvhOptimize {
 /// than the map's insertion history (see `serialize_sorted_to_vec_tuple`).
 #[cfg(feature = "serde-serialize")]
 fn serialize_pairs<S: serde::Serializer>(
-    pairs: &HashMap<(ColliderHandle, ColliderHandle), bool>,
+    pairs: &HashMap<(ColliderHandle, ColliderHandle), ()>,
     s: S,
 ) -> Result<S::Ok, S::Error> {
     crate::utils::serde::serialize_sorted_to_vec_tuple(
@@ -243,13 +224,13 @@ impl BroadPhaseBvh {
     /// length unit (see [`Self::adaptive_change_detection_margin`]).
     const ADAPTIVE_CHANGE_DETECTION_CAP: Real = 0.25;
     /// The number of leaves one update inserts from which, under
-    /// [`Self::max_overlapping_pairs_per_collider`], the pair traversal walks the tree
-    /// sequentially, holding at most [`Self::MAX_HELD_NEW_PAIRS`] of the pairs it reaches.
+    /// [`Self::max_pairs_per_collider`], the pair traversal walks the tree sequentially,
+    /// holding at most [`Self::MAX_HELD_NEW_PAIRS`] of the pairs it reaches.
     #[cfg(feature = "parallel")]
     const SEQUENTIAL_WALK_INSERTIONS: usize = 1024;
-    /// The most new pairs the pair traversal holds under
-    /// [`Self::max_overlapping_pairs_per_collider`]: an update that reaches more admits
-    /// its new pairs leaf by leaf in index order instead.
+    /// The most new pairs the pair traversal holds in the order it reports them under
+    /// [`Self::max_pairs_per_collider`]: an update that reaches more creates the pairs the
+    /// colliders keep in index order.
     const MAX_HELD_NEW_PAIRS: usize = 1 << 20;
 
     /// Initializes a new empty broad-phase.
@@ -328,13 +309,13 @@ impl BroadPhaseBvh {
     }
 
     /// The number of pairs the last [`Self::update`] refused to create under
-    /// [`Self::max_overlapping_pairs_per_collider`].
+    /// [`Self::max_pairs_per_collider`].
     pub fn refused_pairs(&self) -> usize {
         self.refused_pairs
     }
 
-    /// The colliders a pair was refused for at the last [`Self::update`], ordered by
-    /// index (see [`Self::max_overlapping_pairs_per_collider`]).
+    /// The colliders a pair offered to them did not fit at the last [`Self::update`],
+    /// ordered by index (see [`Self::max_pairs_per_collider`]).
     pub fn crowded_colliders(&self) -> &[ColliderHandle] {
         &self.crowded_colliders
     }
@@ -342,15 +323,6 @@ impl BroadPhaseBvh {
     /// The number of pairs the broad-phase holds.
     pub fn pair_count(&self) -> usize {
         self.pairs.len()
-    }
-
-    /// The number of overlapping pairs the broad-phase holds (see
-    /// [`Self::max_overlapping_pairs_per_collider`]).
-    pub fn overlapping_pair_count(&self) -> usize {
-        self.pairs
-            .values()
-            .filter(|overlapping| **overlapping)
-            .count()
     }
 
     /// Sets the AABB associated to the given collider.
@@ -573,7 +545,7 @@ mod test {
     impl Heap {
         fn new(limit: Option<u32>) -> Self {
             let mut broad_phase = DefaultBroadPhase::new();
-            broad_phase.max_overlapping_pairs_per_collider = limit;
+            broad_phase.max_pairs_per_collider = limit;
             Self {
                 bodies: RigidBodySet::new(),
                 colliders: ColliderSet::new(),
@@ -622,8 +594,8 @@ mod test {
     }
 
     /// Boxes spawned at one point form a pair with every other box without a limit, and
-    /// at most the limit's overlapping pairs per box with one: the broad-phase holds a
-    /// number of pairs that grows with the boxes, not with their square.
+    /// at most the limit's pairs per box with one: the broad-phase holds a number of
+    /// pairs that grows with the boxes, not with their square.
     #[test]
     fn boxes_spawned_at_one_point_hold_at_most_the_limit_of_pairs_each() {
         let count = 120;
@@ -650,11 +622,11 @@ mod test {
         }
     }
 
-    /// The heap spreads under the limit, and every pair it refused is created once
-    /// the boxes it buried separate: the counts a removed pair releases reach zero
-    /// when every box is removed.
+    /// The heap spreads under the limit, holding at most the limit's pairs per box at
+    /// every step, and every pair it refused is created once the boxes it buried
+    /// separate: no pair is left once every box is removed.
     #[test]
-    fn a_heap_under_the_limit_spreads_and_releases_its_counts() {
+    fn a_heap_under_the_limit_spreads_and_lets_its_pairs_go() {
         let count = 60;
         let mut heap = Heap::new(Some(8));
         for _ in 0..count {
@@ -663,23 +635,12 @@ mod test {
         let mut refused_at_start = 0;
         for step in 0..240 {
             heap.step();
-            let overlapping = heap.broad_phase.overlapping_pair_count();
-            assert!(
-                overlapping <= 8 * count,
-                "step {step}: {overlapping} overlapping pairs"
-            );
             let pairs = heap.broad_phase.pair_count();
-            assert!(pairs <= 2 * 8 * count, "step {step}: {pairs} pairs");
-            let counted: u32 = heap
-                .broad_phase
-                .overlapping_pair_counts
-                .iter()
-                .map(|(_, c)| *c)
-                .sum();
+            assert!(pairs <= 8 * count, "step {step}: {pairs} pairs");
             assert_eq!(
-                counted as usize,
-                2 * overlapping,
-                "step {step}: the counts are the pairs'"
+                heap.narrow_phase.contact_pairs().count(),
+                pairs,
+                "step {step}: the narrow-phase holds the broad-phase's pairs"
             );
             if step == 0 {
                 refused_at_start = heap.broad_phase.refused_pairs();
@@ -702,17 +663,11 @@ mod test {
         }
         heap.step();
         assert_eq!(heap.broad_phase.pair_count(), 0);
-        assert!(
-            heap.broad_phase
-                .overlapping_pair_counts
-                .iter()
-                .all(|(_, c)| *c == 0)
-        );
     }
 
-    /// Boxes resting against each other on a floor each overlap the 26 at most around
-    /// them, so a limit above that refuses none of their pairs and they step as they do
-    /// without it.
+    /// Boxes resting against each other on a floor each pair with the 26 at most around
+    /// them and the floor, so a limit above that refuses none of their pairs and they
+    /// step as they do without it.
     #[test]
     fn boxes_resting_against_each_other_step_as_they_do_without_the_limit() {
         let mut runs = Vec::new();
