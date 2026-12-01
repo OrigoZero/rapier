@@ -110,7 +110,8 @@ pub struct BroadPhaseBvh {
     /// With a limit `k`, each new pair an update finds is offered to both its colliders.
     /// A collider holding `h` pairs keeps the `k - h` nearest of the pairs offered to it
     /// (nearest by how far the other collider's box lies from its center, then by how far
-    /// apart the centers are, then by the other collider's index), and a pair is created
+    /// apart the centers are, then by a value of the pair alone that spreads colliders
+    /// standing equally near over the heap), and a pair is created
     /// when either of its colliders keeps it. Every pair a collider keeps comes out of its
     /// own room, so the broad-phase holds at most `k` pairs per collider in all, and a
     /// collider that takes no more than its room (a floor under a heap of props, a
