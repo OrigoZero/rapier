@@ -443,13 +443,17 @@ impl BroadPhaseBvh {
         let limit = self.max_pairs_per_collider;
         let mut new_pairs = core::mem::take(&mut self.new_pair_candidates);
         new_pairs.clear();
+        let mut exempt = core::mem::take(&mut self.exempt_pairs);
+        exempt.clear();
         let mut nearest = NearestPartners {
             limit: limit.unwrap_or(u32::MAX),
             colliders,
+            bodies,
             tree: &self.tree,
             pair_adjacency: &self.pair_adjacency,
             partners: &mut self.nearest_partners,
             touched: &mut self.nearest_touched,
+            exempt: &mut exempt,
             offered: 0,
             overfull: false,
         };
@@ -564,6 +568,8 @@ impl BroadPhaseBvh {
         }
         new_pairs.clear();
         self.new_pair_candidates = new_pairs;
+        exempt.clear();
+        self.exempt_pairs = exempt;
 
         /*
          *
@@ -823,10 +829,14 @@ pub(super) struct KeptPartners {
 struct NearestPartners<'a> {
     limit: u32,
     colliders: &'a ColliderSet,
+    bodies: &'a RigidBodySet,
     tree: &'a Bvh,
     pair_adjacency: &'a Coarena<Vec<ColliderHandle>>,
     partners: &'a mut Vec<KeptPartners>,
     touched: &'a mut Vec<u32>,
+    /// The new pairs held to no limit, as `(lower index, higher index)`: each joins a
+    /// dynamic body to a fixed or kinematic one (see [`limits_the_pair`]).
+    exempt: &'a mut Vec<(u32, u32)>,
     /// The number of pairs offered.
     offered: usize,
     /// Whether a pair offered to some collider did not fit.
@@ -838,28 +848,43 @@ impl NearestPartners<'_> {
         self.offered += 1;
         let index1 = handle1.into_raw_parts().0;
         let index2 = handle2.into_raw_parts().0;
+        let type1 = body_type(self.colliders, self.bodies, handle1);
+        let type2 = body_type(self.colliders, self.bodies, handle2);
+        if !limits_the_pair(type1, type2) {
+            self.exempt.push((index1.min(index2), index1.max(index2)));
+            return;
+        }
         let (Some(leaf1), Some(leaf2)) = (self.tree.leaf_node(index1), self.tree.leaf_node(index2))
         else {
             return;
         };
         let (aabb1, aabb2) = (leaf1.aabb(), leaf2.aabb());
         let tie = pair_tie_break(index1, index2);
-        self.keep(handle1, partner_key(&aabb1, &aabb2, tie, index2));
-        self.keep(handle2, partner_key(&aabb2, &aabb1, tie, index1));
+        self.keep(handle1, type1, partner_key(&aabb1, &aabb2, tie, index2));
+        self.keep(handle2, type2, partner_key(&aabb2, &aabb1, tie, index1));
     }
 
-    /// Offers the partner `key` names to the collider `handle`.
-    fn keep(&mut self, handle: ColliderHandle, key: PartnerKey) {
+    /// Offers the partner `key` names to the collider `handle`, on a body of type
+    /// `own_type`.
+    fn keep(&mut self, handle: ColliderHandle, own_type: RigidBodyType, key: PartnerKey) {
         let index = handle.into_raw_parts().0 as usize;
         if self.partners.len() <= index {
             self.partners.resize_with(index + 1, KeptPartners::default);
         }
         let entry = &mut self.partners[index];
         if entry.kept.is_empty() && !entry.overfull {
+            let (colliders, bodies) = (self.colliders, self.bodies);
             let held = self
                 .pair_adjacency
                 .get(handle.0)
-                .map(|others| others.len())
+                .map(|others| {
+                    others
+                        .iter()
+                        .filter(|other| {
+                            limits_the_pair(own_type, body_type(colliders, bodies, **other))
+                        })
+                        .count()
+                })
                 .unwrap_or(0);
             entry.room = self.limit.saturating_sub(held as u32);
             self.touched.push(index as u32);
@@ -877,15 +902,16 @@ impl NearestPartners<'_> {
         }
     }
 
-    /// Moves the kept pairs into `taken` as `(lower index, higher index)`, lists every
-    /// collider a pair offered to it did not fit (`crowded`, through `mask`), and clears
-    /// the workspace.
+    /// Moves the kept pairs and the pairs held to no limit into `taken` as
+    /// `(lower index, higher index)`, lists every collider a pair offered to it did not fit
+    /// (`crowded`, through `mask`), and clears the workspace.
     fn drain(
         &mut self,
         taken: &mut Vec<(u32, u32)>,
         mask: &mut Vec<bool>,
         crowded: &mut Vec<ColliderHandle>,
     ) {
+        taken.append(self.exempt);
         for index in self.touched.drain(..) {
             let entry = &mut self.partners[index as usize];
             for (_, _, _, partner) in entry.kept.drain() {
@@ -906,6 +932,30 @@ impl NearestPartners<'_> {
             entry.room = 0;
         }
     }
+}
+
+/// The type of the body the collider `handle` is attached to: a collider with no parent
+/// (or one already removed) stands fixed.
+fn body_type(
+    colliders: &ColliderSet,
+    bodies: &RigidBodySet,
+    handle: ColliderHandle,
+) -> RigidBodyType {
+    colliders
+        .get(handle)
+        .and_then(|co| co.parent.as_ref())
+        .and_then(|parent| bodies.get(parent.handle))
+        .map(|rb| rb.body_type)
+        .unwrap_or(RigidBodyType::Fixed)
+}
+
+/// Whether [`BroadPhaseBvh::max_pairs_per_collider`] holds a pair between colliders on
+/// bodies of these types: every pair but one that joins a dynamic body to a fixed or
+/// kinematic one (a floor, a wall, a moving platform, a trigger volume), which is always
+/// created and takes no collider's room, so a dynamic body is never refused what it rests
+/// on or moves against, however many other bodies rest on it or on that.
+fn limits_the_pair(type1: RigidBodyType, type2: RigidBodyType) -> bool {
+    type1.is_dynamic() == type2.is_dynamic()
 }
 
 /// How near a partner is to a collider, nearest first: how far the partner's box lies

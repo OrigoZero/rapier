@@ -107,22 +107,27 @@ pub struct BroadPhaseBvh {
     /// every other one, and would otherwise form `N * (N - 1) / 2` pairs, every one of
     /// them in contact, so that a single step builds and solves all of them.
     ///
-    /// With a limit `k`, each new pair an update finds is offered to both its colliders.
-    /// A collider holding `h` pairs keeps the `k - h` nearest of the pairs offered to it
+    /// A pair that joins a dynamic body to a fixed or kinematic one (a floor, a wall, a
+    /// moving platform, a trigger volume) is always created and takes no collider's room,
+    /// so a dynamic body is never refused what it rests on or moves against, however many
+    /// other bodies rest on it or on that. The limit holds every other pair: between two
+    /// dynamic bodies, and between two bodies neither of which is dynamic.
+    ///
+    /// With a limit `k`, each new pair the limit holds is offered to both its colliders. A
+    /// collider holding `h` such pairs keeps the `k - h` nearest of the pairs offered to it
     /// (nearest by how far the other collider's box lies from its center, then by how far
     /// apart the centers are, then by a value of the pair alone that spreads colliders
-    /// standing equally near over the heap), and a pair is created
-    /// when either of its colliders keeps it. Every pair a collider keeps comes out of its
-    /// own room, so the broad-phase holds at most `k` pairs per collider in all, and a
-    /// collider that takes no more than its room (a floor under a heap of props, a
-    /// trigger volume, a body resting among a few others) has every pair offered to it
-    /// created. Which pairs are created follows from the pairs and where the colliders
-    /// stand, never from the shape the tree was left in by earlier updates, so a heap
-    /// spawned again in the same world, or in another world holding the same colliders,
-    /// steps to the same bits. A refused pair is reported by [`Self::refused_pairs`] and
-    /// the colliders it did not fit by [`Self::crowded_colliders`]; their leaves are
-    /// re-inserted at the next update, so the pair is created once one of them has room
-    /// for it.
+    /// standing equally near over the heap), and a pair is created when either of its
+    /// colliders keeps it. Every pair a collider keeps comes out of its own room, so the
+    /// broad-phase holds at most `k` such pairs per collider, and a collider that takes no
+    /// more than its room (a body resting among a few others, one carrying a few on it)
+    /// has every pair offered to it created. Which pairs are created follows from the
+    /// pairs, the bodies' types and where the colliders stand, never from the shape the
+    /// tree was left in by earlier updates, so a heap spawned again in the same world, or
+    /// in another world holding the same colliders, steps to the same bits. A refused pair
+    /// is reported by [`Self::refused_pairs`] and the colliders it did not fit by
+    /// [`Self::crowded_colliders`]; their leaves are re-inserted at the next update, so
+    /// the pair is created once one of them has room for it.
     #[cfg_attr(feature = "serde-serialize", serde(default))]
     pub max_pairs_per_collider: Option<u32>,
     /// The colliders a pair offered to them did not fit at the last update, ordered by
@@ -148,6 +153,9 @@ pub struct BroadPhaseBvh {
     /// Workspace: the pairs the colliders kept, as `(lower index, higher index)`.
     #[cfg_attr(feature = "serde-serialize", serde(skip))]
     taken_pairs: Vec<(u32, u32)>,
+    /// Workspace: the new pairs held to no limit, as `(lower index, higher index)`.
+    #[cfg_attr(feature = "serde-serialize", serde(skip))]
+    exempt_pairs: Vec<(u32, u32)>,
 }
 
 // TODO: would be interesting to try out:
@@ -563,6 +571,33 @@ mod test {
             }
         }
 
+        fn add_body(
+            &mut self,
+            at: Vector,
+            shape: ColliderBuilder,
+            linvel: Vector,
+        ) -> crate::dynamics::RigidBodyHandle {
+            let body = self.bodies.insert(
+                RigidBodyBuilder::dynamic()
+                    .translation(at)
+                    .linvel(linvel)
+                    .can_sleep(false),
+            );
+            self.colliders
+                .insert_with_parent(shape, body, &mut self.bodies);
+            body
+        }
+
+        /// The number of pairs the collider of `body` holds.
+        fn pairs_of(&self, body: crate::dynamics::RigidBodyHandle) -> usize {
+            let collider = self.bodies[body].colliders()[0];
+            self.broad_phase
+                .pair_adjacency
+                .get(collider.0)
+                .map(|others| others.len())
+                .unwrap_or(0)
+        }
+
         fn add_box(&mut self, at: Vector) {
             let body = self
                 .bodies
@@ -755,6 +790,120 @@ mod test {
                 );
             }
         }
+    }
+
+    /// A pallet carrying more boxes than the limit, set down on a floor more bodies than the
+    /// limit rest on, lands on the floor: the pair of a dynamic body and a fixed one takes
+    /// no collider's room, so neither side being full refuses it.
+    #[test]
+    fn a_body_set_down_on_a_floor_many_bodies_rest_on_lands_on_it() {
+        let limit = 64;
+        let mut heap = Heap::new(Some(limit));
+        let floor = heap.colliders.insert(
+            ColliderBuilder::cuboid(30.0, 0.5, 30.0).translation(Vector::new(0.0, -0.5, 0.0)),
+        );
+        for i in 0..80 {
+            let at = Vector::new(
+                10.0 + (i % 10) as f32 * 1.5,
+                0.25,
+                -10.0 + (i / 10) as f32 * 1.5,
+            );
+            heap.add_body(at, ColliderBuilder::cuboid(0.25, 0.25, 0.25), Vector::ZERO);
+        }
+        for _ in 0..30 {
+            heap.step();
+        }
+        let floor_pairs = heap
+            .broad_phase
+            .pair_adjacency
+            .get(floor.0)
+            .map(|others| others.len())
+            .unwrap_or(0);
+        assert!(
+            floor_pairs > limit as usize,
+            "the floor holds {floor_pairs} pairs"
+        );
+
+        let pallet = heap.add_body(
+            Vector::new(0.0, 1.5, 0.0),
+            ColliderBuilder::cuboid(2.0, 0.1, 2.0),
+            Vector::ZERO,
+        );
+        for i in 0..70 {
+            let at = Vector::new(
+                -1.8 + (i % 10) as f32 * 0.4,
+                1.7,
+                -1.2 + (i / 10) as f32 * 0.4,
+            );
+            heap.add_body(at, ColliderBuilder::cuboid(0.1, 0.1, 0.1), Vector::ZERO);
+        }
+        let mut most_carried = 0;
+        let mut lowest = f32::MAX;
+        for _ in 0..240 {
+            heap.step();
+            most_carried = most_carried.max(heap.pairs_of(pallet));
+            lowest = lowest.min(heap.bodies[pallet].translation().y);
+        }
+        assert!(
+            most_carried > limit as usize,
+            "the pallet held {most_carried} pairs"
+        );
+        assert!(
+            lowest > 0.08,
+            "the pallet, its bottom 0.1 below its center, sank to y = {lowest} through the floor's top at 0"
+        );
+    }
+
+    /// Two large bodies sliding into each other on a floor of small tiles collide, though
+    /// each stands on more tiles than the limit: the pairs with the tiles take neither
+    /// body's room.
+    #[test]
+    fn two_large_bodies_on_a_floor_of_small_tiles_collide() {
+        let limit = 64;
+        let mut heap = Heap::new(Some(limit));
+        for x in -20..20 {
+            for z in -5..5 {
+                heap.colliders.insert(
+                    ColliderBuilder::cuboid(0.5, 0.5, 0.5).translation(Vector::new(
+                        x as f32 + 0.5,
+                        -0.5,
+                        z as f32 + 0.5,
+                    )),
+                );
+            }
+        }
+        let a = heap.add_body(
+            Vector::new(-7.0, 1.0, 0.0),
+            ColliderBuilder::cuboid(5.0, 1.0, 3.0).friction(0.0),
+            Vector::new(6.0, 0.0, 0.0),
+        );
+        let b = heap.add_body(
+            Vector::new(7.0, 1.0, 0.0),
+            ColliderBuilder::cuboid(5.0, 1.0, 3.0).friction(0.0),
+            Vector::new(-6.0, 0.0, 0.0),
+        );
+        let mut closest = f32::MAX;
+        let mut tiles_at_contact = None;
+        for _ in 0..120 {
+            heap.step();
+            let (xa, xb) = (
+                heap.bodies[a].translation().x,
+                heap.bodies[b].translation().x,
+            );
+            closest = closest.min(xb - xa);
+            if tiles_at_contact.is_none() && xb - xa < 10.5 {
+                tiles_at_contact = Some(heap.pairs_of(a).min(heap.pairs_of(b)));
+            }
+        }
+        let fewest_tiles = tiles_at_contact.unwrap_or(0);
+        assert!(
+            fewest_tiles > limit as usize,
+            "a body stood on {fewest_tiles} tiles as they met"
+        );
+        assert!(
+            closest > 9.9,
+            "the bodies (10 apart when touching) came {closest} apart, into each other"
+        );
     }
 
     /// A scene whose every dynamic body is placed back where it started, with its
