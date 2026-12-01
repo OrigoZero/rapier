@@ -123,6 +123,12 @@ pub struct BroadPhaseBvh {
     /// and its two colliders by [`Self::crowded_colliders`]; their leaves are re-inserted
     /// at the next update, so the pair is created as soon as one of them holds fewer than
     /// `k`.
+    ///
+    /// Which pairs an update refuses follows from the colliders, their boxes and the
+    /// pairs already held, never from the shape the tree was left in by earlier updates:
+    /// an update that could refuse a pair admits its new pairs leaf by leaf in index
+    /// order, each leaf's partners in index order, so a heap spawned again in the same
+    /// world, or in another world holding the same colliders, steps to the same bits.
     #[cfg_attr(feature = "serde-serialize", serde(default))]
     pub max_overlapping_pairs_per_collider: Option<u32>,
     /// For each collider, the number of overlapping pairs it holds.
@@ -143,6 +149,23 @@ pub struct BroadPhaseBvh {
     /// the update (`frame_index`) it was computed at.
     #[cfg_attr(feature = "serde-serialize", serde(skip))]
     own_boxes: Vec<(u32, Aabb)>,
+    /// Workspace: the new pairs the pair traversal reported, in the order it reported
+    /// them.
+    #[cfg_attr(feature = "serde-serialize", serde(skip))]
+    new_pair_candidates: Vec<(ColliderHandle, ColliderHandle)>,
+    /// Workspace: per collider (arena index), the new pairs reported for it at this
+    /// update.
+    #[cfg_attr(feature = "serde-serialize", serde(skip))]
+    new_pair_counts: Vec<u32>,
+    /// Workspace: the leaves this update changed, ordered by index, and a per-leaf bit
+    /// marking them, for the admission in index order.
+    #[cfg_attr(feature = "serde-serialize", serde(skip))]
+    changed_leaves: Vec<u32>,
+    #[cfg_attr(feature = "serde-serialize", serde(skip))]
+    changed_mask: Vec<bool>,
+    /// Workspace: one changed leaf's partners in the admission in index order.
+    #[cfg_attr(feature = "serde-serialize", serde(skip))]
+    leaf_partners: Vec<u32>,
 }
 
 // TODO: would be interesting to try out:
@@ -221,9 +244,13 @@ impl BroadPhaseBvh {
     const ADAPTIVE_CHANGE_DETECTION_CAP: Real = 0.25;
     /// The number of leaves one update inserts from which, under
     /// [`Self::max_overlapping_pairs_per_collider`], the pair traversal walks the tree
-    /// sequentially and admits each pair as it reaches it.
+    /// sequentially, holding at most [`Self::MAX_HELD_NEW_PAIRS`] of the pairs it reaches.
     #[cfg(feature = "parallel")]
     const SEQUENTIAL_WALK_INSERTIONS: usize = 1024;
+    /// The most new pairs the pair traversal holds under
+    /// [`Self::max_overlapping_pairs_per_collider`]: an update that reaches more admits
+    /// its new pairs leaf by leaf in index order instead.
+    const MAX_HELD_NEW_PAIRS: usize = 1 << 20;
 
     /// Initializes a new empty broad-phase.
     pub fn new() -> Self {
@@ -713,6 +740,65 @@ mod test {
             runs.push(bits);
         }
         assert_eq!(runs[0], runs[1]);
+    }
+
+    /// A heap spawned at one point, stepped, removed and spawned again in the same
+    /// world steps to the same bits every time under the limit: which pairs the limit
+    /// refuses follows from the colliders and where they stand, not from the shape the
+    /// tree was left in by the heaps before it.
+    #[test]
+    fn a_heap_spawned_again_in_the_same_world_steps_as_it_did_the_first_time() {
+        let count = 60;
+        let steps = 40;
+        for limit in [None, Some(8)] {
+            let mut heap = Heap::new(limit);
+            let mut runs = Vec::new();
+            for _ in 0..3 {
+                heap.handles.clear();
+                for _ in 0..count {
+                    heap.add_box(Vector::new(0.0, 5.0, 0.0));
+                }
+                let mut bits = Vec::new();
+                let mut refused = 0;
+                for _ in 0..steps {
+                    heap.step();
+                    refused += heap.broad_phase.refused_pairs();
+                    for body in &heap.handles {
+                        let t = heap.bodies[*body].translation();
+                        bits.extend([t.x.to_bits(), t.y.to_bits(), t.z.to_bits()]);
+                    }
+                }
+                assert_eq!(
+                    refused > 0,
+                    limit.is_some(),
+                    "limit {limit:?}: {refused} refused"
+                );
+                runs.push(bits);
+                for body in heap.handles.clone() {
+                    heap.bodies.remove(
+                        body,
+                        &mut heap.islands,
+                        &mut heap.colliders,
+                        &mut heap.impulse_joints,
+                        &mut heap.multibody_joints,
+                        &mut heap.soft_bodies,
+                        true,
+                    );
+                }
+                heap.step();
+            }
+            let per_step = 3 * count;
+            for (run, bits) in runs.iter().enumerate().skip(1) {
+                let parted = bits
+                    .chunks(per_step)
+                    .zip(runs[0].chunks(per_step))
+                    .position(|(a, b)| a != b);
+                assert_eq!(
+                    parted, None,
+                    "limit {limit:?}: run {run} parted from the first at step {parted:?} of {steps}"
+                );
+            }
+        }
     }
 
     /// A scene whose every dynamic body is placed back where it started, with its
