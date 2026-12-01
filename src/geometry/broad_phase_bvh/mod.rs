@@ -31,8 +31,9 @@ pub struct BroadPhaseBvh {
             deserialize_with = "crate::utils::serde::deserialize_from_vec_tuple"
         )
     )]
-    /// Every pair the broad-phase holds.
-    pairs: HashMap<(ColliderHandle, ColliderHandle), ()>,
+    /// Every pair the broad-phase holds, with the collider whose room it takes under
+    /// [`Self::max_pairs_per_collider`].
+    pairs: HashMap<(ColliderHandle, ColliderHandle), PairRoom>,
     /// For each collider, the other colliders it currently forms a pair with. Lets
     /// stale-pair detection examine only pairs adjacent to changed colliders instead of
     /// re-scanning the whole `pairs` map (a pair can only stop overlapping if one side changed).
@@ -114,20 +115,24 @@ pub struct BroadPhaseBvh {
     /// dynamic bodies, and between two bodies neither of which is dynamic.
     ///
     /// With a limit `k`, each new pair the limit holds is offered to both its colliders. A
-    /// collider holding `h` such pairs keeps the `k - h` nearest of the pairs offered to it
-    /// (nearest by how far the other collider's box lies from its center, then by how far
-    /// apart the centers are, then by a value of the pair alone that spreads colliders
-    /// standing equally near over the heap), and a pair is created when either of its
-    /// colliders keeps it. Every pair a collider keeps comes out of its own room, so the
-    /// broad-phase holds at most `k` such pairs per collider, and a collider that takes no
-    /// more than its room (a body resting among a few others, one carrying a few on it)
-    /// has every pair offered to it created. Which pairs are created follows from the
-    /// pairs, the bodies' types and where the colliders stand, never from the shape the
-    /// tree was left in by earlier updates, so a heap spawned again in the same world, or
-    /// in another world holding the same colliders, steps to the same bits. A refused pair
-    /// is reported by [`Self::refused_pairs`] and the colliders it did not fit by
-    /// [`Self::crowded_colliders`]; their leaves are re-inserted at the next update, so
-    /// the pair is created once one of them has room for it.
+    /// collider whose room holds `h` pairs keeps the `k - h` nearest of the pairs offered
+    /// to it (nearest by how far the other collider's box lies from its center, then by
+    /// how far apart the centers are, then by a value of the pair alone that spreads
+    /// colliders standing equally near over the heap), and a pair is created when either
+    /// of its colliders keeps it. It takes room from one collider that kept it: the one
+    /// that alone kept it, or, when both did, the one with the smaller box (by its
+    /// diagonal, then by the pair's value). Every pair comes out of exactly one
+    /// collider's room, so the broad-phase holds at most `k` such pairs per collider, and
+    /// the pairs another collider took leave a collider's room free: a body many others
+    /// rest on (a pallet carrying a stack of crates, a cart full of balls) still has
+    /// room for what it meets, and a collider that takes no more than its room has every
+    /// pair offered to it created. Which pairs are created, and whose room each takes,
+    /// follows from the pairs, the bodies' types and where the colliders stand, never from
+    /// the shape the tree was left in by earlier updates, so a heap spawned again in the
+    /// same world, or in another world holding the same colliders, steps to the same
+    /// bits. A refused pair is reported by [`Self::refused_pairs`] and the colliders it did
+    /// not fit by [`Self::crowded_colliders`]; their leaves are re-inserted at the next
+    /// update, so the pair is created once one of them has room for it.
     #[cfg_attr(feature = "serde-serialize", serde(default))]
     pub max_pairs_per_collider: Option<u32>,
     /// The colliders a pair offered to them did not fit at the last update, ordered by
@@ -150,12 +155,27 @@ pub struct BroadPhaseBvh {
     /// Workspace: the colliders `nearest_partners` holds partners for.
     #[cfg_attr(feature = "serde-serialize", serde(skip))]
     nearest_touched: Vec<u32>,
-    /// Workspace: the pairs the colliders kept, as `(lower index, higher index)`.
+    /// Workspace: the pairs the colliders kept, as `(lower index, higher index, the
+    /// collider that kept it)`, a pair both kept listed once for each.
     #[cfg_attr(feature = "serde-serialize", serde(skip))]
-    taken_pairs: Vec<(u32, u32)>,
+    taken_pairs: Vec<(u32, u32, PairRoom)>,
     /// Workspace: the new pairs held to no limit, as `(lower index, higher index)`.
     #[cfg_attr(feature = "serde-serialize", serde(skip))]
     exempt_pairs: Vec<(u32, u32)>,
+}
+
+/// The collider of a pair `(lower index, higher index)` whose room the pair takes under
+/// [`BroadPhaseBvh::max_pairs_per_collider`].
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "serde-serialize", derive(Serialize, Deserialize))]
+pub(crate) enum PairRoom {
+    /// Neither: a pair held to no limit, or created with none set.
+    #[default]
+    Neither,
+    /// The collider of the lower index.
+    First,
+    /// The collider of the higher index.
+    Second,
 }
 
 // TODO: would be interesting to try out:
@@ -213,7 +233,7 @@ impl DeferredBvhOptimize {
 /// than the map's insertion history (see `serialize_sorted_to_vec_tuple`).
 #[cfg(feature = "serde-serialize")]
 fn serialize_pairs<S: serde::Serializer>(
-    pairs: &HashMap<(ColliderHandle, ColliderHandle), ()>,
+    pairs: &HashMap<(ColliderHandle, ColliderHandle), PairRoom>,
     s: S,
 ) -> Result<S::Ok, S::Error> {
     crate::utils::serde::serialize_sorted_to_vec_tuple(
@@ -903,6 +923,55 @@ mod test {
         assert!(
             closest > 9.9,
             "the bodies (10 apart when touching) came {closest} apart, into each other"
+        );
+    }
+
+    /// Two pallets, each carrying more boxes than the limit, slide into each other and
+    /// collide: the pairs with the boxes take the boxes' room, not the pallets', so each
+    /// pallet keeps room for the other.
+    #[test]
+    fn two_bodies_each_carrying_more_bodies_than_the_limit_collide() {
+        let limit = 64;
+        let mut heap = Heap::new(Some(limit));
+        heap.colliders.insert(
+            ColliderBuilder::cuboid(30.0, 0.5, 30.0)
+                .translation(Vector::new(0.0, -0.5, 0.0))
+                .friction(0.0),
+        );
+        let mut pallets = Vec::new();
+        for (x, speed) in [(-4.0, 3.0), (4.0, -3.0)] {
+            let velocity = Vector::new(speed, 0.0, 0.0);
+            pallets.push(heap.add_body(
+                Vector::new(x, 0.1, 0.0),
+                ColliderBuilder::cuboid(2.0, 0.1, 2.0).friction(0.0),
+                velocity,
+            ));
+            for i in 0..70 {
+                let at = Vector::new(
+                    x - 1.8 + (i % 10) as f32 * 0.4,
+                    0.3,
+                    -1.2 + (i / 10) as f32 * 0.4,
+                );
+                heap.add_body(at, ColliderBuilder::cuboid(0.1, 0.1, 0.1), velocity);
+            }
+        }
+        let mut most_carried = 0;
+        let mut closest = f32::MAX;
+        for _ in 0..120 {
+            heap.step();
+            most_carried =
+                most_carried.max(heap.pairs_of(pallets[0]).min(heap.pairs_of(pallets[1])));
+            let gap =
+                heap.bodies[pallets[1]].translation().x - heap.bodies[pallets[0]].translation().x;
+            closest = closest.min(gap);
+        }
+        assert!(
+            most_carried > limit as usize,
+            "a pallet held {most_carried} pairs"
+        );
+        assert!(
+            closest > 3.9,
+            "the pallets (4 apart when touching) came {closest} apart, into each other"
         );
     }
 
