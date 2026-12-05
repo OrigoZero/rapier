@@ -26,7 +26,7 @@ use crate::geometry::{ColliderSet, NarrowPhase};
 use crate::math::Real;
 use crate::pipeline::{GravitySubject, PhysicsHooks};
 
-use super::substep_groups::pair_bodies;
+use super::substep_groups::{for_each_touching_pair, pair_bodies};
 
 /// The most sag `d a h^2` a stack may take in one substep, in allowed linear errors
 /// ([`IntegrationParameters::allowed_linear_error`]): 7.5 mm at the default 5 mm a metre. It sits
@@ -47,10 +47,13 @@ pub(super) struct StackDepthWorkspace {
     /// Per awake body slot: the acceleration its load gives it, in length units per second
     /// squared ([`load_acceleration`]).
     pub accelerations: Vec<Real>,
-    /// The touching pairs of two awake dynamic bodies, by slot, as the last [`stack_depths`]
-    /// read them.
+    /// The touching pairs of two awake dynamic bodies, by slot, as the last
+    /// [`read_touching_pairs`] read them.
     edges: Vec<(u32, u32)>,
-    /// Whether `edges` holds this step's touching pairs.
+    /// The slots of the awake dynamic bodies touching a body the solver does not move, one entry
+    /// per such pair, as the last [`read_touching_pairs`] read them.
+    held: Vec<u32>,
+    /// Whether `edges` and `held` hold this step's touching pairs.
     edges_read: bool,
     /// Where each slot's neighbours start in `neighbours` (one more entry than slots).
     offsets: Vec<u32>,
@@ -87,42 +90,73 @@ pub(super) fn load_acceleration(
     if a.is_finite() { a } else { 0.0 }
 }
 
-/// Writes into `ws.depths` (one entry per awake body slot, by the slot `slot` names it with) the
-/// fewest touching contacts between each awake dynamic body and a body the solver does not move
-/// this step: a fixed or kinematic body, a sleeping one, or a collider with no body. A body
-/// touching one of those stands at depth 1, a body resting on that one at depth 2, and so on; a
-/// body no chain of contacts joins to one (falling, or a cluster in flight) stands at 0.
-pub(super) fn stack_depths(
+/// Reads the touching contact pairs of the awake bodies `island_bodies` (slot `i` is
+/// `island_bodies[i]`, the slot `slot` names it with) into `ws`: each pair of two awake dynamic
+/// bodies once into `edges`, and the awake dynamic body of each pair joining one to a body the
+/// solver does not move this step (a fixed or kinematic body, a sleeping one, or a collider with
+/// no body) into `held`. Only the contact pairs of the awake bodies' own colliders are read, so
+/// the cost follows the awake bodies and their contacts and a sleeping stack adds nothing to it.
+pub(super) fn read_touching_pairs(
     ws: &mut StackDepthWorkspace,
-    num_bodies: usize,
+    island_bodies: &[RigidBodyHandle],
+    bodies: &RigidBodySet,
     narrow_phase: &NarrowPhase,
     colliders: &ColliderSet,
     slot: impl Fn(RigidBodyHandle) -> Option<u32>,
 ) {
-    ws.depths.clear();
-    ws.depths.resize(num_bodies, 0);
+    let num_bodies = island_bodies.len();
     ws.edges.clear();
-    ws.queue.clear();
+    ws.held.clear();
     ws.edges_read = true;
-    let side = |h: Option<RigidBodyHandle>| h.and_then(&slot);
-    for pair in narrow_phase.contact_pairs() {
-        if !pair.has_any_active_contact() {
-            continue;
-        }
+    let side =
+        |h: Option<RigidBodyHandle>| h.and_then(&slot).filter(|s| (*s as usize) < num_bodies);
+    for_each_touching_pair(island_bodies, bodies, narrow_phase, |pair, collider| {
         let (h1, h2) = pair_bodies(pair, colliders);
         match (side(h1), side(h2)) {
-            (Some(s1), Some(s2)) if s1 != s2 => ws.edges.push((s1, s2)),
-            (Some(s), None) | (None, Some(s)) => {
-                if (s as usize) < num_bodies && ws.depths[s as usize] == 0 {
-                    ws.depths[s as usize] = 1;
-                    ws.queue.push(s);
+            (Some(s1), Some(s2)) if s1 != s2 => {
+                // A pair of two awake bodies is met from the colliders of both: it is kept from
+                // its first collider, or from its second when the first hangs on no awake body.
+                if pair.collider1 == collider
+                    || colliders
+                        .get(pair.collider1)
+                        .and_then(|c| c.parent())
+                        .and_then(&slot)
+                        .is_none()
+                {
+                    ws.edges.push((s1, s2));
                 }
             }
+            (Some(s), None) | (None, Some(s)) => ws.held.push(s),
             _ => {}
         }
+    });
+}
+
+/// Writes into `ws.depths` (one entry per awake body slot, slot `i` being `island_bodies[i]`) the
+/// fewest touching contacts between each awake dynamic body and a body the solver does not move
+/// this step: a fixed or kinematic body, a sleeping one, or a collider with no body. A body
+/// touching one of those stands at depth 1, a body resting on that one at depth 2, and so on; a
+/// body no chain of contacts joins to one (falling, or a cluster in flight) stands at 0. The
+/// touching pairs it reads ([`read_touching_pairs`]) stay in `ws` for the substep groups.
+pub(super) fn stack_depths(
+    ws: &mut StackDepthWorkspace,
+    island_bodies: &[RigidBodyHandle],
+    bodies: &RigidBodySet,
+    narrow_phase: &NarrowPhase,
+    colliders: &ColliderSet,
+    slot: impl Fn(RigidBodyHandle) -> Option<u32>,
+) {
+    let num_bodies = island_bodies.len();
+    ws.depths.clear();
+    ws.depths.resize(num_bodies, 0);
+    ws.queue.clear();
+    read_touching_pairs(ws, island_bodies, bodies, narrow_phase, colliders, slot);
+    for &s in &ws.held {
+        if ws.depths[s as usize] == 0 {
+            ws.depths[s as usize] = 1;
+            ws.queue.push(s);
+        }
     }
-    ws.edges
-        .retain(|(a, b)| (*a as usize) < num_bodies && (*b as usize) < num_bodies);
     if ws.queue.is_empty() || ws.edges.is_empty() {
         return;
     }
@@ -170,11 +204,12 @@ impl StackDepthWorkspace {
         self.depths.clear();
         self.depths.resize(num_bodies, 0);
         self.edges.clear();
+        self.held.clear();
         self.edges_read = false;
     }
 
     /// The touching pairs of two awake dynamic bodies, by slot, when this step's
-    /// [`stack_depths`] read them.
+    /// [`read_touching_pairs`] read them.
     pub(super) fn touching_pairs(&self) -> Option<&[(u32, u32)]> {
         self.edges_read.then_some(&self.edges[..])
     }

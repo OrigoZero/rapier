@@ -4,8 +4,8 @@
 
 use super::IslandManager;
 use super::stack_substeps::{
-    StackDepthWorkspace, load_accelerations, shallowest_raised_depth, stack_depths,
-    stack_extra_substeps,
+    StackDepthWorkspace, load_accelerations, read_touching_pairs, shallowest_raised_depth,
+    stack_depths, stack_extra_substeps,
 };
 use super::tension_substeps::{tension_extra_substeps, tension_tilt_rates};
 use crate::data::union_find::UnionFind;
@@ -13,7 +13,7 @@ use crate::dynamics::{
     ImpulseJointSet, IntegrationParameters, MultibodyJointSet, RigidBodyHandle, RigidBodySet,
     SoftBodySet,
 };
-use crate::geometry::{ColliderSet, ContactPair, NarrowPhase};
+use crate::geometry::{ColliderHandle, ColliderSet, ContactPair, NarrowPhase};
 use crate::math::{Real, Vector};
 use crate::pipeline::PhysicsHooks;
 use alloc::vec::Vec;
@@ -79,9 +79,9 @@ impl IslandManager {
     /// its joints asks for at `params`' step length and substeps (`tension_substeps`), and the
     /// ones the depth of the stack it rests in asks for under the load `gravity`, the hooks'
     /// gravity and its forces put on it (`stack_substeps`); when no body asks for any this is one
-    /// pass over the joints and the awake bodies, and one over the contact pairs when the awake
-    /// bodies are enough to stack deep enough to ask (empty groups = one implicit whole-set
-    /// group).
+    /// pass over the joints and the awake bodies, and one over the awake bodies' contact pairs
+    /// when the awake bodies are enough to stack deep enough to ask (empty groups = one implicit
+    /// whole-set group).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn update_substep_groups(
         &mut self,
@@ -127,15 +127,17 @@ impl IslandManager {
 
         // How deep up a stack each body rests, read only when the awake bodies are enough to
         // stack as deep as the heaviest load among them asks substeps for.
-        let most_load = load_accelerations(
-            &mut ws.stack,
-            &self.islands[awake_id].bodies,
-            bodies,
-            gravity,
-            hooks,
-        );
+        let island_bodies = &self.islands[awake_id].bodies;
+        let most_load = load_accelerations(&mut ws.stack, island_bodies, bodies, gravity, hooks);
         if (num_bodies as Real) >= shallowest_raised_depth(params, most_load) {
-            stack_depths(&mut ws.stack, num_bodies, narrow_phase, colliders, slot);
+            stack_depths(
+                &mut ws.stack,
+                island_bodies,
+                bodies,
+                narrow_phase,
+                colliders,
+                slot,
+            );
         } else {
             ws.stack.clear_depths(num_bodies);
         }
@@ -155,25 +157,23 @@ impl IslandManager {
         }
         ws.uf.reset(num_bodies);
 
-        // Contact edges from the narrow-phase's current pairs; solver-side filters are ignored as
-        // under-merging would split coupled bodies' cadences. A soft body's colliders hang on its
-        // cluster proxies, so a pair touching a soft surface couples it like any other pair. The
-        // stack depths read the same pairs when they were read this step.
-        if let Some(pairs) = ws.stack.touching_pairs() {
-            for &(s1, s2) in pairs {
-                ws.uf.union(s1, s2);
-            }
-        } else {
-            for pair in narrow_phase.contact_pairs() {
-                if !pair.has_any_active_contact() {
-                    continue;
-                }
-                if let (Some(h1), Some(h2)) = pair_bodies(pair, colliders)
-                    && let (Some(s1), Some(s2)) = (slot(h1), slot(h2))
-                {
-                    ws.uf.union(s1, s2);
-                }
-            }
+        // Contact edges from the narrow-phase's current pairs of the awake bodies; solver-side
+        // filters are ignored as under-merging would split coupled bodies' cadences. A soft
+        // body's colliders hang on its cluster proxies, so a pair touching a soft surface couples
+        // it like any other pair. The stack depths read the same pairs when they were read this
+        // step.
+        if ws.stack.touching_pairs().is_none() {
+            read_touching_pairs(
+                &mut ws.stack,
+                island_bodies,
+                bodies,
+                narrow_phase,
+                colliders,
+                slot,
+            );
+        }
+        for &(s1, s2) in ws.stack.touching_pairs().unwrap_or_default() {
+            ws.uf.union(s1, s2);
         }
 
         // Impulse-joint edges. All joints are considered (not just this step's
@@ -259,15 +259,12 @@ impl IslandManager {
                 ws.keys[k as usize] = ws.keys[k as usize].max(ws.keys[d as usize]);
             }
         };
-        for pair in narrow_phase.contact_pairs() {
-            if !pair.has_any_active_contact() {
-                continue;
-            }
+        for_each_touching_pair(island_bodies, bodies, narrow_phase, |pair, _| {
             if let (Some(h1), Some(h2)) = pair_bodies(pair, colliders) {
                 lift(ws, h1, h2);
                 lift(ws, h2, h1);
             }
-        }
+        });
         for (_, joint) in impulse_joints.iter() {
             lift(ws, joint.body1, joint.body2);
             lift(ws, joint.body2, joint.body1);
@@ -331,7 +328,30 @@ impl IslandManager {
     }
 }
 
-/// Derives contiguous group ranges from a descending-sorted key sequence.
+/// Calls `f` with every touching contact pair of a collider of the bodies `island_bodies`, and
+/// the collider it was met from. A pair of two of those bodies' colliders is met twice, once from
+/// each; the pairs of every other body are not read, so the cost follows those bodies and their
+/// contacts however many sleeping or fixed bodies the narrow phase holds.
+pub(super) fn for_each_touching_pair<'a>(
+    island_bodies: &[RigidBodyHandle],
+    bodies: &RigidBodySet,
+    narrow_phase: &'a NarrowPhase,
+    mut f: impl FnMut(&'a ContactPair, ColliderHandle),
+) {
+    for &handle in island_bodies {
+        let Some(rb) = bodies.get(handle) else {
+            continue;
+        };
+        for &collider in rb.colliders() {
+            for pair in narrow_phase.contact_pairs_with(collider) {
+                if pair.has_any_active_contact() {
+                    f(pair, collider);
+                }
+            }
+        }
+    }
+}
+
 /// The two bodies a touching pair couples: its first manifold's, or the colliders' parents
 /// for a pair of two soft surfaces.
 pub(super) fn pair_bodies(
