@@ -13,3 +13,5 @@ mod sleep;
 mod stack_substeps;
 mod substep_groups;
 mod tension_substeps;
+#[cfg(test)]
+mod test_touching_pairs;
