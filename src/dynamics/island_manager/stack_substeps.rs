@@ -47,8 +47,11 @@ pub(super) struct StackDepthWorkspace {
     /// Per awake body slot: the acceleration its load gives it, in length units per second
     /// squared ([`load_acceleration`]).
     pub accelerations: Vec<Real>,
-    /// The touching pairs of two awake dynamic bodies, by slot.
+    /// The touching pairs of two awake dynamic bodies, by slot, as the last [`stack_depths`]
+    /// read them.
     edges: Vec<(u32, u32)>,
+    /// Whether `edges` holds this step's touching pairs.
+    edges_read: bool,
     /// Where each slot's neighbours start in `neighbours` (one more entry than slots).
     offsets: Vec<u32>,
     /// Every slot's neighbours, one run per slot.
@@ -100,6 +103,7 @@ pub(super) fn stack_depths(
     ws.depths.resize(num_bodies, 0);
     ws.edges.clear();
     ws.queue.clear();
+    ws.edges_read = true;
     let side = |h: Option<RigidBodyHandle>| h.and_then(&slot);
     for pair in narrow_phase.contact_pairs() {
         if !pair.has_any_active_contact() {
@@ -117,11 +121,11 @@ pub(super) fn stack_depths(
             _ => {}
         }
     }
+    ws.edges
+        .retain(|(a, b)| (*a as usize) < num_bodies && (*b as usize) < num_bodies);
     if ws.queue.is_empty() || ws.edges.is_empty() {
         return;
     }
-    ws.edges
-        .retain(|(a, b)| (*a as usize) < num_bodies && (*b as usize) < num_bodies);
 
     // The neighbours of each slot as one array, a run per slot.
     ws.offsets.clear();
@@ -157,6 +161,22 @@ pub(super) fn stack_depths(
                 ws.queue.push(n as u32);
             }
         }
+    }
+}
+
+impl StackDepthWorkspace {
+    /// Leaves every body at depth 0 for `num_bodies` awake bodies, with no touching pairs read.
+    pub(super) fn clear_depths(&mut self, num_bodies: usize) {
+        self.depths.clear();
+        self.depths.resize(num_bodies, 0);
+        self.edges.clear();
+        self.edges_read = false;
+    }
+
+    /// The touching pairs of two awake dynamic bodies, by slot, when this step's
+    /// [`stack_depths`] read them.
+    pub(super) fn touching_pairs(&self) -> Option<&[(u32, u32)]> {
+        self.edges_read.then_some(&self.edges[..])
     }
 }
 
