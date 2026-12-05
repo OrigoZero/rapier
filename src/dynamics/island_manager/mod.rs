@@ -10,5 +10,6 @@ mod local_split;
 mod manager;
 mod persistent;
 mod sleep;
+mod stack_substeps;
 mod substep_groups;
 mod tension_substeps;
