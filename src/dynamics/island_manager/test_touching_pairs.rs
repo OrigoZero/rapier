@@ -1,9 +1,9 @@
-//! The touching pairs read through the edges of the awake bodies' colliders are the ones the pass
-//! over every pair finds for those bodies (`substep_groups::touching_pairs_by_edges`).
+//! The touching pairs read from the contact links of the awake bodies' persistent islands are
+//! the ones the pass over every pair finds for those bodies (`stack_substeps::read_touching_pairs`).
 
-use super::substep_groups::touching_pairs_by_edges;
+use super::stack_substeps::{StackDepthWorkspace, index_awake_bodies, read_touching_pairs};
 use crate::dynamics::{RigidBodyBuilder, RigidBodyHandle};
-use crate::geometry::{ColliderBuilder, ColliderHandle};
+use crate::geometry::ColliderBuilder;
 use crate::math::{Real, Vector};
 use crate::pipeline::PhysicsWorld;
 use alloc::vec::Vec;
@@ -40,11 +40,12 @@ fn row(
 }
 
 /// A floor holding a row of boxes that falls asleep, a row kept awake beside it and a stack kept
-/// awake on a kinematic platform: the pairs read through the edges of the awake bodies' colliders
-/// are, once each, the touching pairs the pass over every pair finds with an awake body on a side,
-/// and the sleeping row's pairs are not among them.
+/// awake on a kinematic platform: the pairs read from the contact links of the awake bodies'
+/// persistent islands are, once each, the touching pairs the pass over every pair finds with an
+/// awake body on a side (two awake dynamic bodies, one held by a fixed, kinematic or sleeping
+/// body, one an awake kinematic body touches), and the sleeping row's pairs are not among them.
 #[test]
-fn the_edges_of_the_awake_bodies_hold_every_pair_they_take_part_in() {
+fn the_links_of_the_awake_islands_hold_every_pair_the_awake_bodies_take_part_in() {
     let mut world = PhysicsWorld::new();
     world.gravity = Vector::Y * -9.81;
     let _ = world.insert(
@@ -71,48 +72,97 @@ fn the_edges_of_the_awake_bodies_hold_every_pair_they_take_part_in() {
         "the row left to rest falls asleep"
     );
 
-    let island_bodies = &world.islands.islands[world.islands.awake_island.unwrap()].bodies;
-    let read = |collider: ColliderHandle| {
-        world.colliders[collider]
-            .parent()
-            .is_some_and(|parent| island_bodies.contains(&parent))
-    };
-    let key = |c1: ColliderHandle, c2: ColliderHandle| {
-        let (a, b) = (c1.into_raw_parts(), c2.into_raw_parts());
-        if a <= b { (a, b) } else { (b, a) }
-    };
-
-    let mut by_edges = Vec::new();
-    touching_pairs_by_edges(
+    let awake_id = world.islands.awake_island.unwrap();
+    let island_bodies = &world.islands.islands[awake_id].bodies;
+    let mut ws = StackDepthWorkspace::default();
+    let _ = index_awake_bodies(
+        &mut ws,
         island_bodies,
+        awake_id as u32,
         &world.bodies,
-        &world.colliders,
-        &world.narrow_phase,
-        |pair| by_edges.push(key(pair.collider1, pair.collider2)),
+        world.gravity,
+        &(),
     );
-    let mut whole = Vec::new();
+    read_touching_pairs(&mut ws, &world.islands.persistent);
+
+    // The pass over every pair: the bodies of each touching pair, as the solver couples them.
+    let awake = |h: Option<RigidBodyHandle>| -> Option<(u32, bool)> {
+        let rb = world.bodies.get(h?)?;
+        if rb.is_sleeping() || rb.ids.active_island_id != awake_id as u32 {
+            None
+        } else if rb.is_dynamic() {
+            Some((rb.ids.active_set_id, false))
+        } else if rb.is_dynamic_or_kinematic() {
+            Some((rb.ids.active_set_id, true))
+        } else {
+            None
+        }
+    };
+    let (mut edges, mut held, mut kinematic) = (Vec::new(), Vec::new(), Vec::new());
     let mut touching = 0;
     for pair in world.narrow_phase.contact_pairs() {
-        if pair.has_any_active_contact() {
-            touching += 1;
-            if read(pair.collider1) || read(pair.collider2) {
-                whole.push(key(pair.collider1, pair.collider2));
+        if !pair.has_any_active_contact() {
+            continue;
+        }
+        touching += 1;
+        let (h1, h2) = match pair.manifolds().first() {
+            Some(m) => (m.data.rigid_body1, m.data.rigid_body2),
+            None => (
+                world.colliders[pair.collider1].parent(),
+                world.colliders[pair.collider2].parent(),
+            ),
+        };
+        match (awake(h1), awake(h2)) {
+            (Some((a, false)), Some((b, false))) => edges.push((a.min(b), a.max(b))),
+            (Some((s, false)), other) | (other, Some((s, false))) => {
+                held.push(s);
+                if let Some((k, true)) = other {
+                    kinematic.push((k, s));
+                }
             }
+            _ => {}
         }
     }
-    by_edges.sort_unstable();
-    whole.sort_unstable();
+
+    let mut read_edges: Vec<_> = ws
+        .touching_pairs()
+        .unwrap()
+        .iter()
+        .map(|&(a, b)| (a.min(b), a.max(b)))
+        .collect();
+    let mut read_held = ws.held_slots().to_vec();
+    let mut read_kinematic = ws.kinematic_pairs().to_vec();
+    for v in [&mut edges, &mut read_edges] {
+        v.sort_unstable();
+    }
+    for v in [&mut held, &mut read_held] {
+        v.sort_unstable();
+    }
+    for v in [&mut kinematic, &mut read_kinematic] {
+        v.sort_unstable();
+    }
     assert_eq!(
-        by_edges, whole,
-        "the edges of the awake bodies hold the pairs they take part in"
+        read_edges, edges,
+        "the links hold the pairs of two awake bodies"
     );
-    let mut once = by_edges.clone();
-    once.dedup();
-    assert_eq!(once.len(), by_edges.len(), "each pair is passed on once");
+    assert_eq!(
+        read_held, held,
+        "the links hold the pairs that hold an awake body up"
+    );
+    assert_eq!(
+        read_kinematic, kinematic,
+        "the links hold the pairs of the kinematic platform and what it carries"
+    );
     assert!(
-        whole.len() > 30 && touching > whole.len(),
-        "the awake bodies touch each other, the floor and the platform, and the sleeping row \
-         holds pairs of its own ({} of {touching})",
-        whole.len()
+        edges.len() > 10 && held.len() > 10 && !kinematic.is_empty(),
+        "the awake bodies touch each other, the floor and the platform ({} edges, {} held, {} \
+         on the platform)",
+        edges.len(),
+        held.len(),
+        kinematic.len()
+    );
+    assert!(
+        edges.len() + held.len() < touching,
+        "the sleeping row holds pairs of its own"
     );
 }
