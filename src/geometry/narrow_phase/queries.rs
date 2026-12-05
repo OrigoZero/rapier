@@ -195,6 +195,27 @@ impl NarrowPhase {
         self.contact_graph.interactions()
     }
 
+    /// How many contact pairs this narrow-phase maintains: the pairs [`Self::contact_pairs`]
+    /// iterates, touching or not.
+    pub(crate) fn contact_pair_count(&self) -> usize {
+        self.contact_graph.graph.raw_edges().len()
+    }
+
+    /// The touching contact pairs of `collider` ([`ContactPair::has_any_active_contact`]), read
+    /// from its own edges of the contact graph.
+    pub(crate) fn touching_pairs_of(
+        &self,
+        collider: ColliderHandle,
+    ) -> impl Iterator<Item = &ContactPair> + '_ {
+        self.graph_indices
+            .get(collider.0)
+            .map(|id| id.contact_graph_index)
+            .into_iter()
+            .flat_map(move |id| self.contact_graph.graph.edges(id))
+            .map(|edge| edge.weight())
+            .filter(|pair| pair.has_any_active_contact())
+    }
+
     /// `(edge_id, parent1, parent2)` for every *touching* contact pair. Used to (re)build
     /// the persistent islands from scratch (bootstrap after construction or
     /// deserialization) and by their debug validation.

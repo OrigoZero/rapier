@@ -94,8 +94,9 @@ pub(super) fn load_acceleration(
 /// `island_bodies[i]`, the slot `slot` names it with) into `ws`: each pair of two awake dynamic
 /// bodies once into `edges`, and the awake dynamic body of each pair joining one to a body the
 /// solver does not move this step (a fixed or kinematic body, a sleeping one, or a collider with
-/// no body) into `held`. Only the contact pairs of the awake bodies' own colliders are read, so
-/// the cost follows the awake bodies and their contacts and a sleeping stack adds nothing to it.
+/// no body) into `held`, through [`for_each_touching_pair`], whose cost follows the awake bodies
+/// and their contacts while they are few beside the narrow phase's pairs, so a sleeping stack
+/// adds nothing to it.
 pub(super) fn read_touching_pairs(
     ws: &mut StackDepthWorkspace,
     island_bodies: &[RigidBodyHandle],
@@ -110,22 +111,10 @@ pub(super) fn read_touching_pairs(
     ws.edges_read = true;
     let side =
         |h: Option<RigidBodyHandle>| h.and_then(&slot).filter(|s| (*s as usize) < num_bodies);
-    for_each_touching_pair(island_bodies, bodies, narrow_phase, |pair, collider| {
+    for_each_touching_pair(island_bodies, bodies, colliders, narrow_phase, |pair| {
         let (h1, h2) = pair_bodies(pair, colliders);
         match (side(h1), side(h2)) {
-            (Some(s1), Some(s2)) if s1 != s2 => {
-                // A pair of two awake bodies is met from the colliders of both: it is kept from
-                // its first collider, or from its second when the first hangs on no awake body.
-                if pair.collider1 == collider
-                    || colliders
-                        .get(pair.collider1)
-                        .and_then(|c| c.parent())
-                        .and_then(&slot)
-                        .is_none()
-                {
-                    ws.edges.push((s1, s2));
-                }
-            }
+            (Some(s1), Some(s2)) if s1 != s2 => ws.edges.push((s1, s2)),
             (Some(s), None) | (None, Some(s)) => ws.held.push(s),
             _ => {}
         }
