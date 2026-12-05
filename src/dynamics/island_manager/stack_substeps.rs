@@ -22,11 +22,10 @@
 use alloc::vec::Vec;
 
 use crate::dynamics::{IntegrationParameters, RigidBody, RigidBodyHandle, RigidBodySet};
-use crate::geometry::{ColliderSet, NarrowPhase};
 use crate::math::Real;
 use crate::pipeline::{GravitySubject, PhysicsHooks};
 
-use super::substep_groups::{for_each_touching_pair, pair_bodies};
+use super::persistent::{INVALID_ISLAND, PersistentIslands};
 
 /// The most sag `d a h^2` a stack may take in one substep, in allowed linear errors
 /// ([`IntegrationParameters::allowed_linear_error`]): 7.5 mm at the default 5 mm a metre. It sits
@@ -36,6 +35,20 @@ pub(super) const STACK_SAG_LIMIT: Real = 1.5;
 /// The most substeps a stack's depth asks for. At steps of a 60th of a second, substeps of a
 /// 3840th keep a chain of over 10,000 contacts within the limit under 9.81 m/s^2.
 const MAX_STACK_SUBSTEPS: usize = 64;
+
+/// The tag an awake kinematic body's slot carries in [`AwakeEntry::slot`], beside the untagged
+/// slot of an awake dynamic body.
+const KINEMATIC: u32 = 1 << 31;
+
+/// What [`index_awake_bodies`] wrote for one rigid-body index: the slot of the body that held the
+/// index in the awake set of the step `stamp` names, tagged [`KINEMATIC`] for a kinematic body.
+#[derive(Clone, Copy, Default)]
+#[cfg_attr(feature = "serde-serialize", derive(Serialize, Deserialize))]
+struct AwakeEntry {
+    stamp: u32,
+    generation: u32,
+    slot: u32,
+}
 
 /// Workspace state for [`stack_depths`], kept to reuse allocations across steps.
 #[derive(Clone, Default)]
@@ -47,12 +60,18 @@ pub(super) struct StackDepthWorkspace {
     /// Per awake body slot: the acceleration its load gives it, in length units per second
     /// squared ([`load_acceleration`]).
     pub accelerations: Vec<Real>,
+    /// Per awake body slot: the extra substeps and the extra PGS iterations the body is set to
+    /// ([`RigidBody::additional_solver_iterations`], [`RigidBody::additional_pgs_iterations`]).
+    pub set_extra: Vec<(u32, u32)>,
     /// The touching pairs of two awake dynamic bodies, by slot, as the last
     /// [`read_touching_pairs`] read them.
     edges: Vec<(u32, u32)>,
     /// The slots of the awake dynamic bodies touching a body the solver does not move, one entry
     /// per such pair, as the last [`read_touching_pairs`] read them.
     held: Vec<u32>,
+    /// The touching pairs of an awake kinematic body and an awake dynamic one, as (kinematic
+    /// slot, dynamic slot), as the last [`read_touching_pairs`] read them.
+    kinematic: Vec<(u32, u32)>,
     /// Whether `edges` and `held` hold this step's touching pairs.
     edges_read: bool,
     /// Where each slot's neighbours start in `neighbours` (one more entry than slots).
@@ -63,6 +82,14 @@ pub(super) struct StackDepthWorkspace {
     fill: Vec<u32>,
     /// The breadth-first queue of slots whose depth is known.
     queue: Vec<u32>,
+    /// Per rigid-body index: the awake slot [`index_awake_bodies`] wrote for it.
+    awake: Vec<AwakeEntry>,
+    /// The step [`index_awake_bodies`] last indexed, as `awake` and `island_stamps` name it.
+    stamp: u32,
+    /// Per persistent island: the last step one of its bodies was awake.
+    island_stamps: Vec<u32>,
+    /// The persistent islands of this step's awake bodies, each once.
+    islands: Vec<u32>,
 }
 
 /// The acceleration the load of `rb` gives it over a step: its gravity (asked of `hooks` where its
@@ -90,38 +117,43 @@ pub(super) fn load_acceleration(
     if a.is_finite() { a } else { 0.0 }
 }
 
-/// Reads the touching contact pairs of the awake bodies `island_bodies` (slot `i` is
-/// `island_bodies[i]`, the slot `slot` names it with) into `ws`: each pair of two awake dynamic
-/// bodies once into `edges`, and the awake dynamic body of each pair joining one to a body the
-/// solver does not move this step (a fixed or kinematic body, a sleeping one, or a collider with
-/// no body) into `held`, through [`for_each_touching_pair`], whose cost follows the awake bodies
-/// and their contacts while they are few beside the narrow phase's pairs, so a sleeping stack
+/// Reads the touching contact pairs of this step's awake bodies (as [`index_awake_bodies`]
+/// indexed them) into `ws`, from the contact links the persistent islands of those bodies keep:
+/// each pair of two awake dynamic bodies once into `edges`, the awake dynamic body of each pair
+/// joining one to a body the solver does not move this step (a fixed or kinematic body, a
+/// sleeping one, or a collider with no body) into `held`, and each pair of an awake kinematic
+/// body and an awake dynamic one into `kinematic`. A touching pair is linked in the island of the
+/// bodies it joins, so the read follows the awake bodies and their contacts and a sleeping stack
 /// adds nothing to it.
-pub(super) fn read_touching_pairs(
-    ws: &mut StackDepthWorkspace,
-    island_bodies: &[RigidBodyHandle],
-    bodies: &RigidBodySet,
-    narrow_phase: &NarrowPhase,
-    colliders: &ColliderSet,
-    slot: impl Fn(RigidBodyHandle) -> Option<u32>,
-) {
-    let num_bodies = island_bodies.len();
+pub(super) fn read_touching_pairs(ws: &mut StackDepthWorkspace, persistent: &PersistentIslands) {
     ws.edges.clear();
     ws.held.clear();
+    ws.kinematic.clear();
     ws.edges_read = true;
-    let side =
-        |h: Option<RigidBodyHandle>| h.and_then(&slot).filter(|s| (*s as usize) < num_bodies);
-    for_each_touching_pair(island_bodies, bodies, colliders, narrow_phase, |pair| {
-        let (h1, h2) = pair_bodies(pair, colliders);
-        match (side(h1), side(h2)) {
-            (Some(s1), Some(s2)) if s1 != s2 => ws.edges.push((s1, s2)),
-            (Some(s), None) | (None, Some(s)) => ws.held.push(s),
-            _ => {}
+    for &island in &ws.islands {
+        let Some(island) = persistent.islands.get(island as usize) else {
+            continue;
+        };
+        for link in &island.contact_links {
+            match (ws.awake_slot(link.body1), ws.awake_slot(link.body2)) {
+                (Some(s1), Some(s2)) if s1 & KINEMATIC == 0 && s2 & KINEMATIC == 0 => {
+                    if s1 != s2 {
+                        ws.edges.push((s1, s2));
+                    }
+                }
+                (Some(s), other) | (other, Some(s)) if s & KINEMATIC == 0 => {
+                    ws.held.push(s);
+                    if let Some(k) = other {
+                        ws.kinematic.push((k & !KINEMATIC, s));
+                    }
+                }
+                _ => {}
+            }
         }
-    });
+    }
 }
 
-/// Writes into `ws.depths` (one entry per awake body slot, slot `i` being `island_bodies[i]`) the
+/// Writes into `ws.depths` (one entry per awake body slot of the `num_bodies` awake bodies) the
 /// fewest touching contacts between each awake dynamic body and a body the solver does not move
 /// this step: a fixed or kinematic body, a sleeping one, or a collider with no body. A body
 /// touching one of those stands at depth 1, a body resting on that one at depth 2, and so on; a
@@ -129,17 +161,13 @@ pub(super) fn read_touching_pairs(
 /// touching pairs it reads ([`read_touching_pairs`]) stay in `ws` for the substep groups.
 pub(super) fn stack_depths(
     ws: &mut StackDepthWorkspace,
-    island_bodies: &[RigidBodyHandle],
-    bodies: &RigidBodySet,
-    narrow_phase: &NarrowPhase,
-    colliders: &ColliderSet,
-    slot: impl Fn(RigidBodyHandle) -> Option<u32>,
+    num_bodies: usize,
+    persistent: &PersistentIslands,
 ) {
-    let num_bodies = island_bodies.len();
     ws.depths.clear();
     ws.depths.resize(num_bodies, 0);
     ws.queue.clear();
-    read_touching_pairs(ws, island_bodies, bodies, narrow_phase, colliders, slot);
+    read_touching_pairs(ws, persistent);
     for &s in &ws.held {
         if ws.depths[s as usize] == 0 {
             ws.depths[s as usize] = 1;
@@ -194,13 +222,37 @@ impl StackDepthWorkspace {
         self.depths.resize(num_bodies, 0);
         self.edges.clear();
         self.held.clear();
+        self.kinematic.clear();
         self.edges_read = false;
+    }
+
+    /// The slot [`index_awake_bodies`] wrote for `handle` this step, tagged [`KINEMATIC`] for an
+    /// awake kinematic body; `None` for any body outside this step's awake set.
+    fn awake_slot(&self, handle: RigidBodyHandle) -> Option<u32> {
+        let (index, generation) = handle.into_raw_parts();
+        self.awake
+            .get(index as usize)
+            .filter(|e| e.stamp == self.stamp && e.generation == generation)
+            .map(|e| e.slot)
     }
 
     /// The touching pairs of two awake dynamic bodies, by slot, when this step's
     /// [`read_touching_pairs`] read them.
     pub(super) fn touching_pairs(&self) -> Option<&[(u32, u32)]> {
         self.edges_read.then_some(&self.edges[..])
+    }
+
+    /// The touching pairs of an awake kinematic body and an awake dynamic one, as (kinematic
+    /// slot, dynamic slot), when this step's [`read_touching_pairs`] read them.
+    pub(super) fn kinematic_pairs(&self) -> &[(u32, u32)] {
+        &self.kinematic
+    }
+
+    /// The slots of the awake dynamic bodies the last [`read_touching_pairs`] found touching a
+    /// body the solver does not move, one entry per such pair.
+    #[cfg(test)]
+    pub(super) fn held_slots(&self) -> &[u32] {
+        &self.held
     }
 }
 
@@ -247,24 +299,71 @@ pub(super) fn shallowest_raised_depth(
     }
 }
 
-/// Fills `ws.accelerations` for every awake body slot: [`load_acceleration`] for an awake
-/// dynamic body, 0 for any other. Answers the largest.
-pub(super) fn load_accelerations(
+/// Indexes this step's awake bodies `island_bodies` (slot `i` is `island_bodies[i]`, the awake
+/// island `awake_id`'s list) for [`read_touching_pairs`]: the slot of each awake dynamic or
+/// kinematic body by its handle, and the persistent island of each, once. Fills `ws.set_extra`
+/// with what each body is set to and `ws.accelerations` with [`load_acceleration`] for an awake
+/// dynamic body and 0 for any other, and answers the largest acceleration.
+pub(super) fn index_awake_bodies(
     ws: &mut StackDepthWorkspace,
     island_bodies: &[RigidBodyHandle],
+    awake_id: u32,
     bodies: &RigidBodySet,
     gravity: crate::math::Vector,
     hooks: &dyn PhysicsHooks,
 ) -> Real {
+    ws.stamp = ws.stamp.wrapping_add(1);
+    if ws.stamp == 0 {
+        // Every stamp a table holds is from before the wrap: start them over.
+        ws.awake.clear();
+        ws.island_stamps.clear();
+        ws.stamp = 1;
+    }
+    let stamp = ws.stamp;
+    ws.islands.clear();
     ws.accelerations.clear();
     ws.accelerations.resize(island_bodies.len(), 0.0);
+    ws.set_extra.clear();
     let mut most: Real = 0.0;
     for (i, &handle) in island_bodies.iter().enumerate() {
         let rb = &bodies[handle];
-        if rb.is_dynamic() && !rb.is_sleeping() {
+        ws.set_extra.push((
+            rb.additional_solver_iterations() as u32,
+            rb.additional_pgs_iterations() as u32,
+        ));
+        if rb.is_sleeping() || rb.ids.active_island_id != awake_id {
+            continue;
+        }
+        let slot = if rb.is_dynamic() {
             let a = load_acceleration(handle, rb, gravity, hooks);
             ws.accelerations[i] = a;
             most = most.max(a);
+            rb.ids.active_set_id
+        } else if rb.is_dynamic_or_kinematic() {
+            rb.ids.active_set_id | KINEMATIC
+        } else {
+            continue;
+        };
+        let (index, generation) = handle.into_raw_parts();
+        let index = index as usize;
+        if ws.awake.len() <= index {
+            ws.awake.resize(index + 1, AwakeEntry::default());
+        }
+        ws.awake[index] = AwakeEntry {
+            stamp,
+            generation,
+            slot,
+        };
+        let island = rb.ids.island_id;
+        if island != INVALID_ISLAND {
+            let at = island as usize;
+            if ws.island_stamps.len() <= at {
+                ws.island_stamps.resize(at + 1, 0);
+            }
+            if ws.island_stamps[at] != stamp {
+                ws.island_stamps[at] = stamp;
+                ws.islands.push(island);
+            }
         }
     }
     most

@@ -330,8 +330,6 @@ impl PhysicsPipeline {
             any_extra_iterations,
             integration_parameters,
             bodies,
-            narrow_phase,
-            colliders,
             impulse_joints,
             multibody_joints,
             soft_bodies,
