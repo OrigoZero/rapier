@@ -3,14 +3,19 @@
 //! into contiguous ranges. Applied (reorder, re-stamp, epoch bump) only when not already grouped.
 
 use super::IslandManager;
+use super::stack_substeps::{
+    StackDepthWorkspace, load_accelerations, shallowest_raised_depth, stack_depths,
+    stack_extra_substeps,
+};
 use super::tension_substeps::{tension_extra_substeps, tension_tilt_rates};
 use crate::data::union_find::UnionFind;
 use crate::dynamics::{
     ImpulseJointSet, IntegrationParameters, MultibodyJointSet, RigidBodyHandle, RigidBodySet,
     SoftBodySet,
 };
-use crate::math::Real;
 use crate::geometry::{ColliderSet, ContactPair, NarrowPhase};
+use crate::math::{Real, Vector};
+use crate::pipeline::PhysicsHooks;
 use alloc::vec::Vec;
 use core::ops::Range;
 
@@ -60,12 +65,23 @@ pub(crate) struct SubstepGroupsWorkspace {
     /// Per awake body slot: the square of the angular frequency at which the tension of its
     /// joints tilts it (see `tension_substeps`).
     tension_rates: Vec<Real>,
+    /// Per awake body slot: how deep up a stack it rests and the load it bears there (see
+    /// `stack_substeps`).
+    stack: StackDepthWorkspace,
 }
 
 impl IslandManager {
     /// Recomputes the awake set's substep solve-groups, reordering the awake island's body list so
     /// groups are contiguous (descending extra count). Must run after `update_islands` (last
-    /// mutator of the awake body list) and before anything consumes body order or stamps solver-body indices. `any_extra` = caller's OR of `additional_solver_iterations > 0`. A body's extra substeps are the greater of the ones it is set to and the ones the tension of its joints asks for at `params`' step length and substeps (`tension_substeps`); when no body asks for any this is one pass over the joints + `Vec::clear` (empty groups = one implicit whole-set group).
+    /// mutator of the awake body list) and before anything consumes body order or stamps
+    /// solver-body indices. `any_extra` = caller's OR of `additional_solver_iterations > 0`. A
+    /// body's extra substeps are the greatest of the ones it is set to, the ones the tension of
+    /// its joints asks for at `params`' step length and substeps (`tension_substeps`), and the
+    /// ones the depth of the stack it rests in asks for under the load `gravity`, the hooks'
+    /// gravity and its forces put on it (`stack_substeps`); when no body asks for any this is one
+    /// pass over the joints and the awake bodies, and one over the contact pairs when the awake
+    /// bodies are enough to stack deep enough to ask (empty groups = one implicit whole-set
+    /// group).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn update_substep_groups(
         &mut self,
@@ -77,6 +93,8 @@ impl IslandManager {
         impulse_joints: &ImpulseJointSet,
         multibody_joints: &MultibodyJointSet,
         soft_bodies: &SoftBodySet,
+        gravity: Vector,
+        hooks: &dyn PhysicsHooks,
     ) {
         self.solve_groups.clear();
         let Some(awake_id) = self.awake_island else {
@@ -106,7 +124,34 @@ impl IslandManager {
         let tension_extra =
             |rates: &[Real], i: usize| tension_extra_substeps(base, params.dt, rates[i]);
         let any_tension = (0..num_bodies).any(|i| tension_extra(&ws.tension_rates, i) > 0);
-        if !any_extra && !any_tension {
+
+        // How deep up a stack each body rests, read only when the awake bodies are enough to
+        // stack as deep as the heaviest load among them asks substeps for.
+        let most_load = load_accelerations(
+            &mut ws.stack,
+            &self.islands[awake_id].bodies,
+            bodies,
+            gravity,
+            hooks,
+        );
+        if (num_bodies as Real) >= shallowest_raised_depth(params, most_load) {
+            stack_depths(&mut ws.stack, num_bodies, narrow_phase, colliders, slot);
+        } else {
+            ws.stack.depths.clear();
+            ws.stack.depths.resize(num_bodies, 0);
+        }
+        let allowed_linear_error = params.allowed_linear_error();
+        let stack_extra = |stack: &StackDepthWorkspace, i: usize| {
+            stack_extra_substeps(
+                base,
+                params.dt,
+                stack.depths[i],
+                stack.accelerations[i],
+                allowed_linear_error,
+            )
+        };
+        let any_stack = (0..num_bodies).any(|i| stack_extra(&ws.stack, i) > 0);
+        if !any_extra && !any_tension && !any_stack {
             return;
         }
         ws.uf.reset(num_bodies);
@@ -176,7 +221,9 @@ impl IslandManager {
             let handle = self.islands[awake_id].bodies[i];
             let rb = &bodies[handle];
             let body_key = key(
-                (rb.additional_solver_iterations() as u32).max(tension_extra(&ws.tension_rates, i)),
+                (rb.additional_solver_iterations() as u32)
+                    .max(tension_extra(&ws.tension_rates, i))
+                    .max(stack_extra(&ws.stack, i)),
                 rb.additional_pgs_iterations() as u32,
             );
             if body_key > 0 {
@@ -281,7 +328,7 @@ impl IslandManager {
 /// Derives contiguous group ranges from a descending-sorted key sequence.
 /// The two bodies a touching pair couples: its first manifold's, or the colliders' parents
 /// for a pair of two soft surfaces.
-fn pair_bodies(
+pub(super) fn pair_bodies(
     pair: &ContactPair,
     colliders: &ColliderSet,
 ) -> (Option<RigidBodyHandle>, Option<RigidBodyHandle>) {

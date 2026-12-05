@@ -25,6 +25,8 @@ mod test_gravity_field;
 #[cfg(all(test, feature = "dim3"))]
 mod test_soft_ccd;
 #[cfg(test)]
+mod test_stack_substeps;
+#[cfg(test)]
 mod test_staged;
 
 /// The main physics simulation engine that runs your physics world forward in time.
