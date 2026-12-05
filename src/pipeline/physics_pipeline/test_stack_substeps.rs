@@ -115,3 +115,59 @@ fn a_deep_stack_runs_substeps_of_one_length_at_every_tick() {
         );
     }
 }
+
+/// A column twenty boxes deep on a kinematic platform is held up by a body the solver does not
+/// move, as one on a fixed floor is, and runs the 4 substeps its depth asks for at 60 x 2.
+#[test]
+fn a_deep_stack_on_a_kinematic_platform_runs_the_substeps_its_depth_asks_for() {
+    #[cfg(feature = "dim2")]
+    let platform = ColliderBuilder::cuboid(2.0, 0.5);
+    #[cfg(feature = "dim3")]
+    let platform = ColliderBuilder::cuboid(2.0, 0.5, 2.0);
+    let mut world = world(Vector::Y * -9.81);
+    let _ = world.insert(
+        RigidBodyBuilder::kinematic_position_based().translation(Vector::Y * -0.5),
+        platform,
+    );
+    let deep = column(&mut world, 0.0, 20, false);
+    for _ in 0..3 {
+        world.step();
+    }
+    for &b in &deep {
+        assert_eq!(
+            world.bodies[b].solved_substeps().0,
+            4,
+            "the column on the platform runs 4 substeps"
+        );
+    }
+}
+
+/// Three boxes resting on each other, too few to stack deep enough to ask for substeps of their
+/// own, still run as one: the top box asks for 4 more substeps and the two its contacts join it
+/// to run them with it, while a box resting alone beside them runs the world's 2.
+#[test]
+fn a_short_stack_runs_the_substeps_one_of_its_bodies_asks_for() {
+    let mut world = world(Vector::Y * -9.81);
+    let short = column(&mut world, 0.0, 3, true);
+    let lone = column(&mut world, 20.0, 1, true);
+    world
+        .bodies
+        .get_mut(short[2])
+        .unwrap()
+        .set_additional_solver_iterations(4);
+    for _ in 0..3 {
+        world.step();
+    }
+    for &b in &short {
+        assert_eq!(
+            world.bodies[b].solved_substeps().0,
+            6,
+            "the short stack runs the 4 its top box asks for beyond the world's 2"
+        );
+    }
+    assert_eq!(
+        world.bodies[lone[0]].solved_substeps().0,
+        2,
+        "a box alone runs the world's 2"
+    );
+}
