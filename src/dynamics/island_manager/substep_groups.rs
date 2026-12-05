@@ -137,8 +137,7 @@ impl IslandManager {
         if (num_bodies as Real) >= shallowest_raised_depth(params, most_load) {
             stack_depths(&mut ws.stack, num_bodies, narrow_phase, colliders, slot);
         } else {
-            ws.stack.depths.clear();
-            ws.stack.depths.resize(num_bodies, 0);
+            ws.stack.clear_depths(num_bodies);
         }
         let allowed_linear_error = params.allowed_linear_error();
         let stack_extra = |stack: &StackDepthWorkspace, i: usize| {
@@ -158,15 +157,22 @@ impl IslandManager {
 
         // Contact edges from the narrow-phase's current pairs; solver-side filters are ignored as
         // under-merging would split coupled bodies' cadences. A soft body's colliders hang on its
-        // cluster proxies, so a pair touching a soft surface couples it like any other pair.
-        for pair in narrow_phase.contact_pairs() {
-            if !pair.has_any_active_contact() {
-                continue;
-            }
-            if let (Some(h1), Some(h2)) = pair_bodies(pair, colliders)
-                && let (Some(s1), Some(s2)) = (slot(h1), slot(h2))
-            {
+        // cluster proxies, so a pair touching a soft surface couples it like any other pair. The
+        // stack depths read the same pairs when they were read this step.
+        if let Some(pairs) = ws.stack.touching_pairs() {
+            for &(s1, s2) in pairs {
                 ws.uf.union(s1, s2);
+            }
+        } else {
+            for pair in narrow_phase.contact_pairs() {
+                if !pair.has_any_active_contact() {
+                    continue;
+                }
+                if let (Some(h1), Some(h2)) = pair_bodies(pair, colliders)
+                    && let (Some(s1), Some(s2)) = (slot(h1), slot(h2))
+                {
+                    ws.uf.union(s1, s2);
+                }
             }
         }
 
