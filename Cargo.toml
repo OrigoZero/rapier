@@ -151,6 +151,13 @@ oorandom = { version = "11", default-features = false }
 tempfile = "3"
 
 [patch.crates-io]
+# parry from our fork OrigoZero/parry, branch `zero`, at the commit the engine
+# pins, so this workspace's tests (the determinism goldens among them) step the
+# collision code the engine runs.
+parry2d = { git = "https://github.com/OrigoZero/parry", rev = "359db51887495a5bd2b830567e85a49bcde13e4f" }
+parry3d = { git = "https://github.com/OrigoZero/parry", rev = "359db51887495a5bd2b830567e85a49bcde13e4f" }
+parry2d-f64 = { git = "https://github.com/OrigoZero/parry", rev = "359db51887495a5bd2b830567e85a49bcde13e4f" }
+parry3d-f64 = { git = "https://github.com/OrigoZero/parry", rev = "359db51887495a5bd2b830567e85a49bcde13e4f" }
 #xurdf = { path = "../xurdf/xurdf" }
 
 #simba = { path = "../simba" }
