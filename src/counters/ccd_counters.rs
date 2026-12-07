@@ -17,6 +17,12 @@ pub struct CCDCounters {
     pub broad_phase_time: Timer,
     /// The total time spent by the narrow-phase in the CCD resolution.
     pub narrow_phase_time: Timer,
+    /// The colliders of fast kinematic bodies the kinematic sweeps swept.
+    pub kinematic_colliders_swept: usize,
+    /// The broad-phase leaves those sweeps visited looking for dynamic bodies to strike.
+    pub kinematic_leaves_visited: usize,
+    /// The colliders scanned to rebuild the list of fixed targets the fast bodies sweep.
+    pub fixed_target_scans: usize,
 }
 
 impl CCDCounters {
@@ -28,6 +34,9 @@ impl CCDCounters {
             solver_time: Timer::new(),
             broad_phase_time: Timer::new(),
             narrow_phase_time: Timer::new(),
+            kinematic_colliders_swept: 0,
+            kinematic_leaves_visited: 0,
+            fixed_target_scans: 0,
         }
     }
 
@@ -38,7 +47,28 @@ impl CCDCounters {
         self.solver_time.reset();
         self.broad_phase_time.reset();
         self.narrow_phase_time.reset();
+        self.kinematic_colliders_swept = 0;
+        self.kinematic_leaves_visited = 0;
+        self.fixed_target_scans = 0;
     }
+
+    /// Adds the work counts of `work` to these counters.
+    pub fn add_work(&mut self, work: CcdWork) {
+        self.kinematic_colliders_swept += work.kinematic_colliders_swept;
+        self.kinematic_leaves_visited += work.kinematic_leaves_visited;
+        self.fixed_target_scans += work.fixed_target_scans;
+    }
+}
+
+/// What the continuous passes did, counted as the work they ran: see [`CCDCounters`].
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CcdWork {
+    /// The colliders of fast kinematic bodies the kinematic sweeps swept.
+    pub kinematic_colliders_swept: usize,
+    /// The broad-phase leaves those sweeps visited.
+    pub kinematic_leaves_visited: usize,
+    /// The colliders scanned to rebuild the fixed-target list.
+    pub fixed_target_scans: usize,
 }
 
 impl Display for CCDCounters {
@@ -47,6 +77,9 @@ impl Display for CCDCounters {
         writeln!(f, "TOI computation time: {}", self.toi_computation_time)?;
         writeln!(f, "Constraints solver time: {}", self.solver_time)?;
         writeln!(f, "Broad-phase time: {}", self.broad_phase_time)?;
-        writeln!(f, "Narrow-phase time: {}", self.narrow_phase_time)
+        writeln!(f, "Narrow-phase time: {}", self.narrow_phase_time)?;
+        writeln!(f, "Kinematic colliders swept: {}", self.kinematic_colliders_swept)?;
+        writeln!(f, "Kinematic sweep leaves visited: {}", self.kinematic_leaves_visited)?;
+        writeln!(f, "Fixed-target scans: {}", self.fixed_target_scans)
     }
 }

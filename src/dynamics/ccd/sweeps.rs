@@ -165,24 +165,26 @@ const FIXED_TARGETS_LIST_MAX: usize = 512;
 
 /// Collects the enabled fixed-target colliders (parentless + attached to `Fixed` bodies),
 /// AABBs fattened by the prediction (speculative) distance. Returns `None` when there are
-/// more than [`FIXED_TARGETS_LIST_MAX`] of them.
+/// more than [`FIXED_TARGETS_LIST_MAX`] of them. Answers as well the colliders it scanned.
 pub(super) fn collect_fixed_targets(
     bodies: &RigidBodySet,
     colliders: &ColliderSet,
     prediction_distance: Real,
-) -> Option<Vec<(ColliderHandle, Aabb)>> {
+) -> (Option<Vec<(ColliderHandle, Aabb)>>, usize) {
     let mut fixed = Vec::new();
+    let mut scanned = 0;
     for (ch, co) in colliders.iter_enabled() {
+        scanned += 1;
         let rb = co.parent.and_then(|p| bodies.get(p.handle));
         if is_fixed_target(rb) {
             if fixed.len() == FIXED_TARGETS_LIST_MAX {
-                return None;
+                return (None, scanned);
             }
             let aabb = co.shape.compute_aabb(&co.pos).loosened(prediction_distance);
             fixed.push((ch, aabb));
         }
     }
-    Some(fixed)
+    (Some(fixed), scanned)
 }
 
 /// What ties a soft body to a rigid body, as the continuous pass reads it: the soft bodies with
