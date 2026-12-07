@@ -465,7 +465,13 @@ pub(super) fn solve_kinematic_sweeps(
     if fast_kinematics.is_empty() {
         return false;
     }
-    let strikeable: Option<Vec<u32>> = None;
+    // Only a dynamic body can be struck. Where the world holds few of them, their colliders are
+    // listed once, and a kinematic collider whose swept bounds none of them reaches strikes
+    // nothing without walking the broad phase's fixed geometry.
+    let strikeable = strikeable_leaves(bodies, colliders);
+    if strikeable.as_ref().is_some_and(|s| s.is_empty()) {
+        return false;
+    }
 
     let mut moved_any = false;
     for kinematic in fast_kinematics {

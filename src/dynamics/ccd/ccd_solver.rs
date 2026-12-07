@@ -339,6 +339,12 @@ impl CCDSolver {
             .active_bodies()
             .filter(|h| bodies[*h].ccd.ccd_active && bodies[*h].is_dynamic())
             .partition(|h| !is_bullet(&bodies[*h]));
+        if non_bullets.is_empty() && bullets.is_empty() {
+            // No fast dynamic body sweeps anything: a pass run for the kinematic sweeps alone
+            // has no target to gather and no clamp or crossing to apply.
+            self.kinematic_pairs.clear();
+            return;
+        }
 
         let mut all_results = Vec::new();
 

@@ -960,3 +960,124 @@ fn slide_one_step_with(params: IntegrationParameters) -> (crate::math::Real, cra
     }
     (lost, friction)
 }
+
+/// A fast kinematic body sliding over a row of fixed boxes with no dynamic body anywhere near
+/// sweeps its collider every step and walks none of the fixed boxes' broad-phase leaves, and no
+/// continuous pass rebuilds the fixed-target list for it: only a dynamic body can be struck. A
+/// dynamic ball put in its path is walked to and struck as before.
+#[cfg(feature = "dim3")]
+#[test]
+fn kinematic_sweeps_walk_no_fixed_geometry_when_no_dynamic_body_is_in_reach() {
+    struct World {
+        colliders: ColliderSet,
+        impulse_joints: ImpulseJointSet,
+        multibody_joints: MultibodyJointSet,
+        soft_bodies: SoftBodySet,
+        pipeline: PhysicsPipeline,
+        bf: BroadPhaseBvh,
+        nf: NarrowPhase,
+        bodies: RigidBodySet,
+        islands: IslandManager,
+        ccd: CCDSolver,
+    }
+    impl World {
+        fn step(&mut self) {
+            self.pipeline.step(
+                Vector::ZERO,
+                &IntegrationParameters::default(),
+                &mut self.islands,
+                &mut self.bf,
+                &mut self.nf,
+                &mut self.bodies,
+                &mut self.colliders,
+                &mut self.impulse_joints,
+                &mut self.multibody_joints,
+                &mut self.soft_bodies,
+                &mut self.ccd,
+                &(),
+                &(),
+            );
+        }
+    }
+    let mut w = World {
+        colliders: ColliderSet::new(),
+        impulse_joints: ImpulseJointSet::new(),
+        multibody_joints: MultibodyJointSet::new(),
+        soft_bodies: SoftBodySet::new(),
+        pipeline: PhysicsPipeline::new(),
+        bf: BroadPhaseBvh::new(),
+        nf: NarrowPhase::new(),
+        bodies: RigidBodySet::new(),
+        islands: IslandManager::new(),
+        ccd: CCDSolver::new(),
+    };
+
+    for i in 0..200 {
+        let rb = w.bodies.insert(
+            RigidBodyBuilder::fixed()
+                .translation(Vector::new(i as f32, 0.0, 0.0))
+                .build(),
+        );
+        w.colliders.insert_with_parent(
+            ColliderBuilder::cuboid(0.5, 0.5, 0.5).build(),
+            rb,
+            &mut w.bodies,
+        );
+    }
+    let train = w.bodies.insert(
+        RigidBodyBuilder::kinematic_position_based()
+            .translation(Vector::new(0.0, 1.0, 0.0))
+            .build(),
+    );
+    w.colliders.insert_with_parent(
+        ColliderBuilder::cuboid(4.0, 0.5, 0.5).build(),
+        train,
+        &mut w.bodies,
+    );
+
+    let mut x = 0.0;
+    let run = |w: &mut World, x: &mut f32, steps: usize| {
+        let mut work = (0, 0, 0);
+        for _ in 0..steps {
+            *x += 0.5;
+            w.bodies[train].set_next_kinematic_translation(Vector::new(*x, 1.0, 0.0));
+            w.step();
+            let c = w.pipeline.counters.ccd;
+            work.0 += c.kinematic_colliders_swept;
+            work.1 += c.kinematic_leaves_visited;
+            work.2 += c.fixed_target_scans;
+        }
+        work
+    };
+    // No dynamic body in the world: nothing to sweep for.
+    assert_eq!(run(&mut w, &mut x, 20), (0, 0, 0));
+
+    // A dynamic ball far above the row, out of the train's reach: the train's collider is swept
+    // every step and walks no leaf.
+    let far = w.bodies.insert(
+        RigidBodyBuilder::dynamic()
+            .translation(Vector::new(0.0, 50.0, 0.0))
+            .build(),
+    );
+    w.colliders
+        .insert_with_parent(ColliderBuilder::ball(0.25).build(), far, &mut w.bodies);
+    let (swept, walked, scanned) = run(&mut w, &mut x, 20);
+    assert!(swept >= 19, "the train's collider was swept {swept} times over 20 steps");
+    assert_eq!((walked, scanned), (0, 0), "out of every dynamic body's reach the sweeps walked {walked} leaves and scanned {scanned} colliders");
+
+    // A ball ahead of the train, in its path.
+    let ball = w.bodies.insert(
+        RigidBodyBuilder::dynamic()
+            .translation(Vector::new(x + 6.0, 1.0, 0.0))
+            .build(),
+    );
+    w.colliders
+        .insert_with_parent(ColliderBuilder::ball(0.25).build(), ball, &mut w.bodies);
+    let (_, walked, _) = run(&mut w, &mut x, 10);
+    assert!(walked > 0, "the sweeps never walked to the ball in the train's path");
+    assert!(
+        w.bodies[ball].linvel().x > 1.0,
+        "the train left the ball moving at {:?}",
+        w.bodies[ball].linvel()
+    );
+}
