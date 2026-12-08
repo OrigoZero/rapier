@@ -50,6 +50,9 @@ pub struct CCDSolver {
     /// The joints of every multibody as the current continuous pass began.
     #[cfg_attr(feature = "serde-serialize", serde(skip))]
     multibody_pass_start: MultibodyPassStart,
+    /// The work the continuous passes ran since [`Self::take_work`] last read it.
+    #[cfg_attr(feature = "serde-serialize", serde(skip))]
+    work: crate::counters::CcdWork,
 }
 
 /// The coordinates and rotation of every multibody's joints as a continuous pass began, which a
@@ -93,6 +96,12 @@ impl CCDSolver {
     /// it is called for you. If not, it must be called manually.
     pub fn invalidate_fixed_targets_cache(&mut self) {
         self.fixed_targets_cache = None;
+    }
+
+    /// The work the continuous passes ran since the last call, which the pipeline adds to its
+    /// counters ([`crate::counters::CCDCounters`]).
+    pub fn take_work(&mut self) -> crate::counters::CcdWork {
+        core::mem::take(&mut self.work)
     }
 
     /// The dynamic bodies kinematic bodies struck in the last step
@@ -214,6 +223,7 @@ impl CCDSolver {
             events,
             &mut self.kinematic_strikes,
             &mut self.kinematic_pairs,
+            &mut self.work,
         )
     }
 
@@ -329,6 +339,12 @@ impl CCDSolver {
             .active_bodies()
             .filter(|h| bodies[*h].ccd.ccd_active && bodies[*h].is_dynamic())
             .partition(|h| !is_bullet(&bodies[*h]));
+        if non_bullets.is_empty() && bullets.is_empty() {
+            // No fast dynamic body sweeps anything: a pass run for the kinematic sweeps alone
+            // has no target to gather and no clamp or crossing to apply.
+            self.kinematic_pairs.clear();
+            return;
+        }
 
         let mut all_results = Vec::new();
 
@@ -362,10 +378,9 @@ impl CCDSolver {
                 .as_ref()
                 .is_some_and(|(p, _)| *p == prediction);
             if !cache_valid {
-                self.fixed_targets_cache = Some((
-                    prediction,
-                    collect_fixed_targets(bodies, colliders, prediction),
-                ));
+                let (fixed, scanned) = collect_fixed_targets(bodies, colliders, prediction);
+                self.work.fixed_target_scans += scanned;
+                self.fixed_targets_cache = Some((prediction, fixed));
             }
             let targets = match &self.fixed_targets_cache.as_ref().unwrap().1 {
                 Some(fixed) => CcdTargets::Lists { fixed, soft: &soft },

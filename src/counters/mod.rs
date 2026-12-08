@@ -3,7 +3,7 @@
 use core::fmt::{Display, Formatter, Result};
 use core::time::Duration;
 
-pub use self::ccd_counters::CCDCounters;
+pub use self::ccd_counters::{CCDCounters, CcdWork};
 pub use self::collision_detection_counters::CollisionDetectionCounters;
 pub use self::solver_counters::SolverCounters;
 pub use self::stages_counters::StagesCounters;

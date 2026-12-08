@@ -451,6 +451,7 @@ pub(super) fn solve_kinematic_sweeps(
     events: &dyn EventHandler,
     strikes: &mut Vec<KinematicStrike>,
     pairs: &mut KinematicPairs,
+    work: &mut crate::counters::CcdWork,
 ) -> bool {
     pairs.clear();
     if dt <= 0.0 {
@@ -462,6 +463,13 @@ pub(super) fn solve_kinematic_sweeps(
         .filter(|h| bodies[*h].ccd.ccd_active && bodies[*h].is_kinematic())
         .collect();
     if fast_kinematics.is_empty() {
+        return false;
+    }
+    // Only a dynamic body can be struck. Where the world holds few of them, their colliders are
+    // listed once, and a kinematic collider whose swept bounds none of them reaches strikes
+    // nothing without walking the broad phase's fixed geometry.
+    let strikeable = strikeable_leaves(bodies, colliders);
+    if strikeable.as_ref().is_some_and(|s| s.is_empty()) {
         return false;
     }
 
@@ -492,6 +500,8 @@ pub(super) fn solve_kinematic_sweeps(
                 narrow_phase,
                 hooks,
                 pairs,
+                strikeable.as_deref(),
+                work,
             )
         };
 
@@ -545,6 +555,34 @@ pub(super) fn solve_kinematic_sweeps(
     moved_any
 }
 
+/// At most this many strikeable colliders are listed for the kinematic sweeps; past it, each
+/// sweep walks the broad phase as it finds them.
+const STRIKEABLE_LIST_MAX: usize = 64;
+
+/// The broad-phase leaves of every collider a kinematic body could strike: the enabled solid
+/// colliders of the dynamic bodies. `None` past [`STRIKEABLE_LIST_MAX`] of them.
+fn strikeable_leaves(bodies: &RigidBodySet, colliders: &ColliderSet) -> Option<Vec<u32>> {
+    let mut leaves = Vec::new();
+    for (_, rb) in bodies.iter() {
+        if !rb.is_dynamic() || rb.is_soft_frame() {
+            continue;
+        }
+        for ch in rb.colliders() {
+            let Some(co) = colliders.get(*ch) else {
+                continue;
+            };
+            if co.is_sensor() || !co.is_enabled() || co.is_deformable_collider() {
+                continue;
+            }
+            if leaves.len() == STRIKEABLE_LIST_MAX {
+                return None;
+            }
+            leaves.push(ch.into_raw_parts().0);
+        }
+    }
+    Some(leaves)
+}
+
 /// The earliest hit of each dynamic body the kinematic body reaches this step, in time order,
 /// a body touching it as the step starts included. A pair the narrow phase holds an active
 /// contact for is touching as the step starts, and takes that contact without a sweep. Every
@@ -564,6 +602,8 @@ fn find_kinematic_hits(
     narrow_phase: &NarrowPhase,
     hooks: &dyn PhysicsHooks,
     pairs: &mut KinematicPairs,
+    strikeable: Option<&[u32]>,
+    work: &mut crate::counters::CcdWork,
 ) -> Vec<KinematicHit> {
     let rb1 = &bodies[kinematic];
     let motion1 = body_motion(rb1, &rb1.vels);
@@ -583,8 +623,20 @@ fn find_kinematic_hits(
             .pos_wrt_parent
             .inverse_transform_point(rb1.mprops.local_mprops.local_com);
         let swept = swept_aabb(co1, &collider_motion1, rb1, dt);
+        work.kinematic_colliders_swept += 1;
+        // A leaf the walk below keeps lies within the swept bounds, so where no strikeable
+        // leaf does, the walk finds nothing to strike.
+        if let Some(strikeable) = strikeable
+            && !strikeable.iter().any(|leaf| {
+                bvh.leaf_node(*leaf)
+                    .is_some_and(|node| node.aabb().intersects(&swept))
+            })
+        {
+            continue;
+        }
 
         for leaf in bvh.leaves(|node| node.aabb().intersects(&swept)) {
+            work.kinematic_leaves_visited += 1;
             let Some((co2, ch2)) = colliders.get_unknown_gen(leaf) else {
                 continue;
             };

@@ -682,6 +682,7 @@ impl PhysicsPipeline {
                         hooks,
                         events,
                     );
+                    self.counters.ccd.add_work(ccd_solver.take_work());
                 }
             }
 
