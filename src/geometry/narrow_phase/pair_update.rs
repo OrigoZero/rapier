@@ -16,7 +16,7 @@ use crate::geometry::{
     BoundingVolume, ColliderChanges, ColliderSet, ContactData, ContactManifoldData, ContactPair,
     SolverContact, SolverFlags,
 };
-use crate::math::{MAX_MANIFOLD_POINTS, Real};
+use crate::math::{MAX_MANIFOLD_POINTS, Real, Vector};
 use crate::pipeline::{
     ActiveHooks, ContactModificationContext, ModifiableContacts, ModifiableManifold,
     PairFilterContext, PhysicsHooks,
@@ -493,13 +493,18 @@ pub(super) fn process_pair(
                 );
             }
         } else {
-            // Rigid-vs-rigid and soft-vs-rigid collisions. Two colliders made at one point
-            // are met along a direction of their own, so a heap made there parts every way.
+            // Rigid-vs-rigid and soft-vs-rigid collisions. Two colliders whose origins
+            // coincide are met along a direction of their own, so a heap made there parts
+            // every way.
             let query_pos12 = super::coincident_pairs::parting_pose(
                 &pos12,
                 &co1.pos.rotation,
                 collider1,
                 collider2,
+                || {
+                    rb2.map_or(Vector::ZERO, |rb| rb.linvel())
+                        - rb1.map_or(Vector::ZERO, |rb| rb.linvel())
+                },
                 || co1.shape.compute_local_bounding_sphere().radius,
                 || co2.shape.compute_local_bounding_sphere().radius,
             );
