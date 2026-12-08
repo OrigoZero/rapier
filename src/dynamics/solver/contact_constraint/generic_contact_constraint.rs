@@ -27,6 +27,10 @@ pub(crate) struct GenericContactConstraintBuilder {
     /// contact point is measured from.
     local_com1: Vector,
     local_com2: Vector,
+    /// 1 when the manifold's impulses carry on from one substep and step to the next (the
+    /// warm start), 0 for a parting manifold
+    /// ([`crate::geometry::ContactManifoldData::parting`]), which starts each from none.
+    carried: Real,
 }
 
 impl GenericContactConstraintBuilder {
@@ -37,6 +41,7 @@ impl GenericContactConstraintBuilder {
             handle2: RigidBodyHandle::invalid(),
             local_com1: Vector::ZERO,
             local_com2: Vector::ZERO,
+            carried: 1.0,
         }
     }
 
@@ -64,6 +69,7 @@ impl GenericContactConstraintBuilder {
 
         let rb1 = &bodies.get(handle1).unwrap_or(&bodies.default_fixed);
         let rb2 = &bodies.get(handle2).unwrap_or(&bodies.default_fixed);
+        let carried: Real = if manifold.data.parting { 0.0 } else { 1.0 };
 
         // Frontier pairs (partial-island sleep): a sleeping body (or multibody link) acts as a
         // world-attached wall — same treatment as a fixed body, and its `active_set_id`/
@@ -265,8 +271,8 @@ impl GenericContactConstraintBuilder {
                     // Minus the warm-start impulse, so the first substep's `update` cancels it
                     // when it folds `impulse` in: that value belongs to the previous step (see
                     // the coulomb-friction `generate`).
-                    impulse_accumulator: -pt_data.warmstart_impulse,
-                    impulse: pt_data.warmstart_impulse,
+                    impulse_accumulator: -pt_data.warmstart_impulse * carried,
+                    impulse: pt_data.warmstart_impulse * carried,
                     r,
                     #[cfg(feature = "block-solver")]
                     r_mat_elts: [0.0; 2],
@@ -280,12 +286,15 @@ impl GenericContactConstraintBuilder {
                 #[cfg(feature = "dim3")]
                 {
                     let w = pt_data.warmstart_tangent_world;
-                    out_constraint.tangent_part[k].impulse =
-                        TangentImpulse::new(w.gdot(tangents1[0]), w.gdot(tangents1[1]));
+                    out_constraint.tangent_part[k].impulse = TangentImpulse::new(
+                        w.gdot(tangents1[0]) * carried,
+                        w.gdot(tangents1[1]) * carried,
+                    );
                 }
                 #[cfg(feature = "dim2")]
                 {
-                    out_constraint.tangent_part[k].impulse = pt_data.warmstart_tangent_impulse;
+                    out_constraint.tangent_part[k].impulse =
+                        pt_data.warmstart_tangent_impulse * carried;
                 }
 
                 // See the normal part.
@@ -400,6 +409,7 @@ impl GenericContactConstraintBuilder {
             out_builder.handle2 = handle2;
             out_builder.local_com1 = mprops1.local_mprops.local_com;
             out_builder.local_com2 = mprops2.local_mprops.local_com;
+            out_builder.carried = carried;
             out_builder.infos[k] = infos;
             out_constraint.manifold_contact_id[k] =
                 (manifold_point.contact_id[0] & !crate::geometry::NEW_CONTACT_BIT) as u8;
@@ -497,7 +507,7 @@ impl GenericContactConstraintBuilder {
                 // Bank the previous substep's impulse before the warm-start scaling (see the
                 // coulomb-friction `update`).
                 normal_part.impulse_accumulator += normal_part.impulse;
-                normal_part.impulse *= params.warmstart_coefficient;
+                normal_part.impulse *= params.warmstart_coefficient * self.carried;
             }
 
             // The share of the friction impulse kept with the normal impulse's bound.
@@ -513,7 +523,7 @@ impl GenericContactConstraintBuilder {
             // Tangent part.
             {
                 tangent_part.impulse_accumulator += tangent_part.impulse;
-                tangent_part.impulse *= params.warmstart_coefficient * kept;
+                tangent_part.impulse *= params.warmstart_coefficient * self.carried * kept;
 
                 for j in 0..DIM - 1 {
                     let bias = (p1 - p2).gdot(tangents1[j]) * inv_dt;

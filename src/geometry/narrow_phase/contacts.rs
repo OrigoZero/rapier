@@ -26,6 +26,9 @@ impl NarrowPhase {
     pub(crate) fn compute_contacts(
         &mut self,
         prediction_distance: Real,
+        // How deep two colliders may lie inside one another when they first meet and still
+        // count as touching: a pair met deeper is parting (`RigidPairContacts::parting`).
+        allowed_linear_error: Real,
         dt: Real,
         contact_clustering: bool,
         // Contact-recycling drift threshold; `0.0` disables recycling.
@@ -104,6 +107,7 @@ impl NarrowPhase {
                 edge,
                 edge_id,
                 prediction_distance,
+                allowed_linear_error,
                 dt,
                 contact_clustering,
                 contact_recycle_distance,
@@ -131,6 +135,7 @@ impl NarrowPhase {
                 edge,
                 edge_id,
                 prediction_distance,
+                allowed_linear_error,
                 dt,
                 contact_clustering,
                 contact_recycle_distance,

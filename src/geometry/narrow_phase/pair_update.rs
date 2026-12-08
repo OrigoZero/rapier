@@ -71,6 +71,7 @@ pub(super) fn process_pair(
     edge: &mut crate::data::graph::Edge<ContactPair>,
     edge_id: u32,
     prediction_distance: Real,
+    allowed_linear_error: Real,
     dt: Real,
     contact_clustering: bool,
     // Contact-recycling drift threshold; `0.0` disables recycling.
@@ -472,6 +473,10 @@ pub(super) fn process_pair(
         #[cfg(not(feature = "dim3"))]
         let soft_meets_parts = false;
 
+        // Whether the colliders met already, close enough for contact points, at the last
+        // update: a pair that first meets lying inside one another is parting.
+        let met_before = rigid.manifolds.iter().any(|m| !m.points.is_empty());
+
         if soft_meets_parts {
             #[cfg(feature = "dim3")]
             {
@@ -488,9 +493,18 @@ pub(super) fn process_pair(
                 );
             }
         } else {
-            // Rigid-vs-rigid and soft-vs-rigid collisions.
-            let _ = query_dispatcher.contact_manifolds(
+            // Rigid-vs-rigid and soft-vs-rigid collisions. Two colliders made at one point
+            // are met along a direction of their own, so a heap made there parts every way.
+            let query_pos12 = super::coincident_pairs::parting_pose(
                 &pos12,
+                &co1.pos.rotation,
+                collider1,
+                collider2,
+                || co1.shape.compute_local_bounding_sphere().radius,
+                || co2.shape.compute_local_bounding_sphere().radius,
+            );
+            let _ = query_dispatcher.contact_manifolds(
+                &query_pos12,
                 &*co1.shape,
                 &*co2.shape,
                 effective_prediction_distance,
@@ -516,6 +530,25 @@ pub(super) fn process_pair(
                 soft,
             );
         }
+
+        // The pair parts from the update it first meets at deeper than the allowed error,
+        // for as long as its deepest point stays deeper and rises at every update
+        // (`RigidPairContacts::parting`).
+        let skins = co1.contact_skin() + co2.contact_skin();
+        let deepest = rigid
+            .manifolds
+            .iter()
+            .flat_map(|m| m.points.iter())
+            .map(|p| p.dist - skins)
+            .fold(Real::MAX, Real::min);
+        rigid.parting = deepest < -allowed_linear_error
+            && (if rigid.parting {
+                deepest > rigid.parting_depth
+            } else {
+                !met_before
+            });
+        rigid.parting_depth = deepest;
+        let parting = rigid.parting;
 
         let zero = RigidBodyDominance(0); // The value doesn't matter, it will be MAX because of the effective groups.
         let dominance1 = rb1.map(|rb| rb.dominance).unwrap_or(zero);
@@ -555,6 +588,7 @@ pub(super) fn process_pair(
                 manifold.data.solver_flags = solver_flags;
                 manifold.data.friction = friction;
                 manifold.data.restitution = restitution;
+                manifold.data.parting = parting;
                 manifold.data.relative_dominance =
                     dominance1.effective_group(&rb_type1) - dominance2.effective_group(&rb_type2);
                 manifold.data.normal = world_pos1.rotation * manifold.local_n1;
@@ -586,6 +620,7 @@ pub(super) fn process_pair(
             manifold.data.solver_flags = solver_flags;
             manifold.data.friction = friction;
             manifold.data.restitution = restitution;
+            manifold.data.parting = parting;
             manifold.data.relative_dominance =
                 dominance1.effective_group(&rb_type1) - dominance2.effective_group(&rb_type2);
             manifold.data.normal = world_pos1.rotation * manifold.local_n1;

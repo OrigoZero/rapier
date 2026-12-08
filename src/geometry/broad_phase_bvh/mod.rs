@@ -396,7 +396,7 @@ impl BroadPhaseBvh {
 mod test {
     #[allow(unused_imports)]
     use crate::alloc_prelude::*;
-    use crate::math::Vector;
+    use crate::math::{Real, Vector};
     use crate::prelude::{
         CCDSolver, ColliderBuilder, ColliderSet, DefaultBroadPhase, ImpulseJointSet,
         IntegrationParameters, IslandManager, MultibodyJointSet, NarrowPhase, PhysicsPipeline,
@@ -1079,5 +1079,102 @@ mod test {
     fn a_scene_placed_back_keeping_its_pairs_steps_on_from_their_impulses() {
         let (first, second) = stack_struck_twice(false);
         assert_ne!(first, second);
+    }
+
+    /// What became of a heap of 300 boxes of 8 cm made at one point 0.3 m above a floor
+    /// 20 cm thick whose top is at y 0: a fixed collider, or a velocity-based kinematic
+    /// body (a deck) of the same shape.
+    struct HeapOnAFloor {
+        /// Boxes below y -0.2 after 180 steps (3 s): under the floor, or fallen off it.
+        below: usize,
+        /// The farthest any box lies from the point it was made at after 60 steps (1 s).
+        farthest_at_one_second: Real,
+        /// The fastest any box moves after 60 steps.
+        fastest_at_one_second: Real,
+    }
+
+    fn heap_on_a_floor(limit: Option<u32>, deck: bool) -> HeapOnAFloor {
+        let mut heap = Heap::new(limit);
+        let floor = ColliderBuilder::cuboid(10.0, 0.1, 10.0);
+        let floor_at = Vector::new(0.0, -0.1, 0.0);
+        if deck {
+            let body = heap
+                .bodies
+                .insert(RigidBodyBuilder::kinematic_velocity_based().translation(floor_at));
+            heap.colliders
+                .insert_with_parent(floor, body, &mut heap.bodies);
+        } else {
+            heap.colliders.insert(floor.translation(floor_at));
+        }
+        let point = Vector::new(0.0, 0.3, 0.0);
+        let boxes: Vec<_> = (0..300)
+            .map(|_| {
+                heap.add_body(
+                    point,
+                    ColliderBuilder::cuboid(0.04, 0.04, 0.04),
+                    Vector::ZERO,
+                )
+            })
+            .collect();
+        let mut farthest_at_one_second = 0.0;
+        let mut fastest_at_one_second = 0.0;
+        for step in 1..=180 {
+            heap.step();
+            if step == 60 {
+                for body in &boxes {
+                    let body = &heap.bodies[*body];
+                    farthest_at_one_second = Real::max(
+                        farthest_at_one_second,
+                        (body.translation() - point).length(),
+                    );
+                    fastest_at_one_second =
+                        Real::max(fastest_at_one_second, body.linvel().length());
+                }
+            }
+        }
+        let below = boxes
+            .iter()
+            .filter(|body| heap.bodies[**body].translation().y < -0.2)
+            .count();
+        HeapOnAFloor {
+            below,
+            farthest_at_one_second,
+            fastest_at_one_second,
+        }
+    }
+
+    fn assert_the_heap_parts_and_rests(heap: HeapOnAFloor) {
+        assert_eq!(heap.below, 0, "boxes below the floor after 3 s");
+        assert!(
+            heap.fastest_at_one_second < 3.0,
+            "a box still moves at {} m/s 1 s after the heap was made",
+            heap.fastest_at_one_second
+        );
+        assert!(
+            heap.farthest_at_one_second < 3.0,
+            "a box lies {} m from where the heap was made 1 s after",
+            heap.farthest_at_one_second
+        );
+    }
+
+    /// Boxes made inside one another at one point part above the fixed floor they were
+    /// made over, every way at once and at a bounded speed: none ends under it or off
+    /// its edge 10 m away, and the heap is at rest within 3 m of the point after 1 s.
+    #[test]
+    fn a_heap_made_at_one_point_parts_and_rests_on_a_fixed_floor() {
+        assert_the_heap_parts_and_rests(heap_on_a_floor(None, false));
+    }
+
+    /// The same heap over a kinematic deck.
+    #[test]
+    fn a_heap_made_at_one_point_parts_and_rests_on_a_kinematic_deck() {
+        assert_the_heap_parts_and_rests(heap_on_a_floor(None, true));
+    }
+
+    /// The same heap under the pair limit, where each box pairs with 64 others alone.
+    #[test]
+    fn a_heap_made_at_one_point_parts_and_rests_under_the_pair_limit() {
+        assert_the_heap_parts_and_rests(heap_on_a_floor(Some(64), false));
+        assert_the_heap_parts_and_rests(heap_on_a_floor(Some(64), true));
     }
 }

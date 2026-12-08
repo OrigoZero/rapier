@@ -105,6 +105,7 @@ impl CollisionPipeline {
         narrow_phase.compute_contacts(
             prediction_distance,
             0.0,
+            0.0,
             false,
             0.0,
             islands,

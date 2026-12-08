@@ -2,6 +2,7 @@
 //! between colliders whose broad-phase AABBs overlap, plus the persistent
 //! solver-facing bookkeeping maintained across steps.
 
+mod coincident_pairs;
 mod contacts;
 mod intersections;
 mod pair_management;

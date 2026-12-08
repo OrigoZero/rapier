@@ -46,6 +46,10 @@ pub(crate) struct ContactWithCoulombFrictionBuilder {
     /// The pair's restitution coefficient (needed by `update` to recompute the
     /// restitution rhs seed).
     restitution: SimdReal,
+    /// 1 on the lanes whose impulses carry on from one substep and step to the next (the
+    /// warm start), 0 on the lanes of a parting manifold
+    /// ([`crate::geometry::ContactManifoldData::parting`]), which start each from none.
+    carried: SimdReal,
 }
 
 impl ContactWithCoulombFrictionBuilder {
@@ -153,6 +157,12 @@ impl ContactWithCoulombFrictionBuilder {
         // unconditional lane-mask selects (`active = counts > k`) inline at each write —
         // one branchless path, no count-uniform fast path.
         let counts_simd = SimdReal::from(array![|ii| counts[ii] as Real]);
+        let carried = SimdReal::from(array![|ii| if manifolds[ii].data.parting {
+            0.0
+        } else {
+            1.0
+        }]);
+        out_builder.carried = carried;
 
         #[cfg(feature = "dim2")]
         let tangents1 = force_dir1.orthonormal_basis();
@@ -198,12 +208,12 @@ impl ContactWithCoulombFrictionBuilder {
             // bore a load, exactly what the emission-time is-new bit encoded.
             let cids = solver_contact.contact_indices();
             let pt_data = |ii: usize| &manifolds[ii].points[cids[ii] as usize].data;
-            let warmstart_impulse = SimdReal::from(gather![|ii| pt_data(ii).warmstart_impulse]);
+            let warmstart_impulse =
+                SimdReal::from(gather![|ii| pt_data(ii).warmstart_impulse]) * carried;
             #[cfg(feature = "dim2")]
-            let warmstart_tangent_impulse =
-                TangentImpulse::new(SimdReal::from(gather![|ii| pt_data(ii)
-                    .warmstart_tangent_impulse
-                    .x]));
+            let warmstart_tangent_impulse = TangentImpulse::new(
+                SimdReal::from(gather![|ii| pt_data(ii).warmstart_tangent_impulse.x]) * carried,
+            );
             // The friction warm-start is stored as a world-space vector and projected onto the
             // CURRENT tangent basis: reusing raw components silently rotates the
             // friction force whenever the basis changes with a regenerated manifold's normal.
@@ -212,7 +222,10 @@ impl ContactWithCoulombFrictionBuilder {
                 let w = <SimdReal as ScalarType>::Vector::from(gather![|ii| pt_data(ii)
                     .warmstart_tangent_world
                     .into()]);
-                TangentImpulse::new(w.gdot(tangents1[0]), w.gdot(tangents1[1]))
+                TangentImpulse::new(
+                    w.gdot(tangents1[0]) * carried,
+                    w.gdot(tangents1[1]) * carried,
+                )
             };
             let is_new = SimdReal::from(gather![|ii| (pt_data(ii).impulse == 0.0) as u32 as Real]);
             let is_bouncy = crate::geometry::is_bouncy_simd(restitution, is_new);
@@ -415,7 +428,7 @@ impl ContactWithCoulombFrictionBuilder {
         let erp_inv_dt =
             SimdReal::splat(dyn_erp) + is_static * SimdReal::splat(static_erp - dyn_erp);
         let max_corrective_velocity = SimdReal::splat(params.max_corrective_velocity());
-        let warmstart_coeff = SimdReal::splat(params.warmstart_coefficient);
+        let warmstart_coeff = SimdReal::splat(params.warmstart_coefficient) * self.carried;
 
         // Only the transform part of the poses is needed here: this gather does
         // half the transposition work of a full pose gather.
