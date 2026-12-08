@@ -113,8 +113,15 @@ pub(super) fn process_pair(
     // Contact recycling: if the relative pose barely moved since the
     // last full update, skip contact determination entirely. Must run before the
     // `has_any_active_contact` walk below (whose result recycling cannot change).
+    // A parting pair (`RigidPairContacts::parting`) is updated in full at every step:
+    // whether it goes on parting is read from how its overlap changed since the last
+    // update.
     if contact_recycle_distance > 0.0 {
-        if let Some(state) = pair.rigid().and_then(|r| r.recycle_state.as_ref()) {
+        if let Some(state) = pair
+            .rigid()
+            .filter(|r| !r.parting)
+            .and_then(|r| r.recycle_state.as_ref())
+        {
             // Anything beyond a position change (shape, groups, type,
             // enabled flag, ...) requires a full update, as do pairs
             // relying on per-step user hooks.
