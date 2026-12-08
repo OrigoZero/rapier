@@ -1177,4 +1177,43 @@ mod test {
         assert_the_heap_parts_and_rests(heap_on_a_floor(Some(64), false));
         assert_the_heap_parts_and_rests(heap_on_a_floor(Some(64), true));
     }
+
+    /// A heap made at one point comes to rest with no pair still parting: once a pair's
+    /// overlap stops shrinking it carries its impulses from one step to the next again,
+    /// contact recycling (on by default) included, and every box of the heap is still.
+    #[test]
+    fn a_heap_made_at_one_point_comes_to_rest_with_no_pair_parting() {
+        let mut heap = Heap::new(None);
+        heap.colliders.insert(
+            ColliderBuilder::cuboid(10.0, 0.1, 10.0).translation(Vector::new(0.0, -0.1, 0.0)),
+        );
+        let point = Vector::new(0.0, 0.3, 0.0);
+        let boxes: Vec<_> = (0..300)
+            .map(|_| {
+                heap.add_body(
+                    point,
+                    ColliderBuilder::cuboid(0.04, 0.04, 0.04),
+                    Vector::ZERO,
+                )
+            })
+            .collect();
+        assert!(heap.params.contact_recycling);
+        for _ in 0..600 {
+            heap.step();
+        }
+        let parting = heap
+            .narrow_phase
+            .contact_pairs()
+            .filter(|pair| pair.rigid().is_some_and(|rigid| rigid.parting))
+            .count();
+        assert_eq!(parting, 0, "pairs still parting after 10 s");
+        let fastest = boxes
+            .iter()
+            .map(|body| heap.bodies[*body].linvel().length())
+            .fold(0.0, Real::max);
+        assert!(
+            fastest < 0.005,
+            "a box still moves at {fastest} m/s 10 s after the heap was made"
+        );
+    }
 }

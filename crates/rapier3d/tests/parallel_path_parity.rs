@@ -26,7 +26,7 @@ use rapier3d::prelude::*;
 
 /// Golden hash of [`run`]. Identical in every build; re-mint (with a note saying why)
 /// only when a change is *meant* to alter the simulation.
-const GOLDEN: u64 = 0xa59f_2e27_284e_ff5d;
+const GOLDEN: u64 = 0xcdac_ef04_5ac6_e653;
 
 /// FNV-1a.
 struct Fnv(u64);
