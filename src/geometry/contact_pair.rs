@@ -301,6 +301,22 @@ pub struct RigidPairContacts {
     /// reference pose, or its first update recomputes manifolds (and re-derives the
     /// world-frozen solver anchors) where the uninterrupted run would have recycled.
     pub(crate) recycle_state: Option<ContactRecycleState>,
+    /// Whether the two colliders are parting: they met lying inside one another, deeper
+    /// than the allowed linear error ([`IntegrationParameters::allowed_linear_error`]), as
+    /// bodies made or set down at one point do, and the overlap has shrunk at every update
+    /// since while it is still deeper than that error. Bodies that come into contact by
+    /// moving meet at the surface and never part this way, and an overlap a load holds
+    /// from shrinking stops parting. A parting pair is pushed out of the overlap afresh at
+    /// every substep: the impulse that pushed it at the last one is spent, and carrying it
+    /// on would add each push to the speed the bodies part at.
+    ///
+    /// [`IntegrationParameters::allowed_linear_error`]: crate::dynamics::IntegrationParameters::allowed_linear_error
+    #[cfg_attr(feature = "serde-serialize", serde(default))]
+    pub parting: bool,
+    /// The deepest point of the pair at its last full update (its signed distance, so
+    /// negative inside), which a parting pair must rise above to go on parting.
+    #[cfg_attr(feature = "serde-serialize", serde(default))]
+    pub(crate) parting_depth: Real,
     /// The soft contacts of a soft-rigid pair beside its manifolds (the predictive vertex
     /// contacts and the volume patch, see `SoftRigidContacts`), detected again by every update,
     /// which warm-starts each vertex contact from the impulse it carried; `None` for every
@@ -318,6 +334,8 @@ impl RigidPairContacts {
             solver_color_bodies: [u32::MAX; 2],
             workspace: None,
             recycle_state: None,
+            parting: false,
+            parting_depth: 0.0,
             soft: None,
         }
     }
@@ -348,6 +366,8 @@ impl RigidPairContacts {
         self.solver_clusters_prev.clear();
         self.workspace = None;
         self.recycle_state = None;
+        self.parting = false;
+        self.parting_depth = 0.0;
         self.soft = None;
     }
 
@@ -759,6 +779,11 @@ pub struct ContactManifoldData {
     /// The effective restitution coefficient of this manifold's contacts.
     #[cfg_attr(feature = "serde-serialize", serde(default))]
     pub restitution: Real,
+    /// Whether the two colliders are parting: they met lying inside one another and
+    /// still do (see [`RigidPairContacts::parting`]). The solver carries none of a
+    /// parting manifold's impulses from one substep or step to the next.
+    #[cfg_attr(feature = "serde-serialize", serde(default))]
+    pub parting: bool,
 }
 
 /// A single solver contact.
@@ -983,6 +1008,7 @@ impl ContactManifoldData {
             user_data: 0,
             friction: 0.0,
             restitution: 0.0,
+            parting: false,
         }
     }
 
