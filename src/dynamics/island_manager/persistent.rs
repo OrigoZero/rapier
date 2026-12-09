@@ -75,6 +75,12 @@ pub(crate) struct ContactLink {
     pub body2: RigidBodyHandle,
 }
 
+impl crate::data::heap_size::HeapSize for ContactLink {
+    fn heap_size(&self) -> usize {
+        0
+    }
+}
+
 /// A joint edge cached inside an island.
 #[derive(Copy, Clone, Debug)]
 #[cfg_attr(feature = "serde-serialize", derive(Serialize, Deserialize))]
@@ -82,6 +88,12 @@ pub(crate) struct JointLink {
     pub key: JointLinkKey,
     pub body1: RigidBodyHandle,
     pub body2: RigidBodyHandle,
+}
+
+impl crate::data::heap_size::HeapSize for JointLink {
+    fn heap_size(&self) -> usize {
+        0
+    }
 }
 
 /// A persistent island: one connected component of the touching-contact/joint
@@ -104,6 +116,15 @@ pub(crate) struct PersistentIsland {
     /// sleep policy is active; connectivity maintenance ignores it.
     pub sleeping: bool,
 }
+crate::data::heap_size::heap_size_fields!(PersistentIsland {
+    bodies,
+    contact_links,
+    joint_links,
+    constraint_remove_count,
+    split_denied_until,
+    sleeping,
+    ;
+});
 
 /// An edge that left an island this step, pending [`PersistentIslands::resolve_removals`]. Only
 /// the endpoints are recorded: resolution re-derives their islands, since an earlier removal of
@@ -114,6 +135,11 @@ pub(super) struct Removal {
     pub body1: RigidBodyHandle,
     pub body2: RigidBodyHandle,
 }
+crate::data::heap_size::heap_size_fields!(Removal {
+    body1,
+    body2,
+    ;
+});
 
 /// Serializes the joint-link map by key, so the bytes describe its content rather than the
 /// map's insertion history (a hash map's iteration order is history- and target-dependent,
@@ -188,6 +214,21 @@ pub(crate) struct PersistentIslands {
     /// deserialization rebuilds them from scratch).
     pub(crate) bootstrapped: bool,
 }
+crate::data::heap_size::heap_size_fields!(PersistentIslands {
+    islands,
+    free_islands,
+    contact_link_locs,
+    joint_link_locs,
+    removal_journal,
+    local_split,
+    split_island,
+    split_workspace,
+    sleep_scan,
+    sleep_scan_touched,
+    sleep_scan_stamp,
+    bootstrapped,
+    ;
+});
 
 impl PersistentIslands {
     /// The island a body belongs to, if any.
@@ -874,5 +915,17 @@ impl PersistentIslands {
             let island = &self.islands[loc.0 as usize];
             assert_eq!(island.joint_links[loc.1 as usize].key, *key);
         }
+    }
+}
+
+impl crate::data::heap_size::HeapSize for JointLinkKey {
+    fn heap_size(&self) -> usize {
+        0
+    }
+}
+
+impl crate::data::heap_size::HeapSize for ImpulseJointIslandEvent {
+    fn heap_size(&self) -> usize {
+        0
     }
 }

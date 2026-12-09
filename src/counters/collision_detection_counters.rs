@@ -14,6 +14,13 @@ pub struct CollisionDetectionCounters {
     /// Time spent for the narrow-phase of the collision detection.
     pub narrow_phase_time: Timer,
 }
+crate::data::heap_size::heap_size_fields!(CollisionDetectionCounters {
+    ncontact_pairs,
+    broad_phase_time,
+    final_broad_phase_time,
+    narrow_phase_time,
+    ;
+});
 
 impl CollisionDetectionCounters {
     /// Creates a new counter initialized to zero.

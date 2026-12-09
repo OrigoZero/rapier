@@ -50,6 +50,12 @@ struct AwakeEntry {
     slot: u32,
 }
 
+impl crate::data::heap_size::HeapSize for AwakeEntry {
+    fn heap_size(&self) -> usize {
+        0
+    }
+}
+
 /// Workspace state for [`stack_depths`], kept to reuse allocations across steps.
 #[derive(Clone, Default)]
 #[cfg_attr(feature = "serde-serialize", derive(Serialize, Deserialize))]
@@ -91,6 +97,24 @@ pub(super) struct StackDepthWorkspace {
     /// The persistent islands of this step's awake bodies, each once.
     islands: Vec<u32>,
 }
+crate::data::heap_size::heap_size_fields!(StackDepthWorkspace {
+    depths,
+    accelerations,
+    set_extra,
+    edges,
+    held,
+    kinematic,
+    edges_read,
+    offsets,
+    neighbours,
+    fill,
+    queue,
+    awake,
+    stamp,
+    island_stamps,
+    islands,
+    ;
+});
 
 /// The acceleration the load of `rb` gives it over a step: its gravity (asked of `hooks` where its
 /// centre of mass stands for a body whose gravity comes from them) times its gravity scale, and

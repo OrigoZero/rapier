@@ -43,6 +43,12 @@ pub enum GenericJointConstraintBuilder {
     Empty, // No constraint
 }
 
+impl crate::data::heap_size::HeapSize for GenericJointConstraintBuilder {
+    fn heap_size(&self) -> usize {
+        0
+    }
+}
+
 #[derive(Copy, Clone)]
 pub struct JointGenericExternalConstraintBuilder {
     link1: LinkOrBody,

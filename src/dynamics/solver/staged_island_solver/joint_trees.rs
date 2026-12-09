@@ -76,6 +76,12 @@ struct TreeJoint {
     elim_pos: u32,
 }
 
+impl crate::data::heap_size::HeapSize for TreeJoint {
+    fn heap_size(&self) -> usize {
+        0
+    }
+}
+
 /// One tree: its joints, its bodies, and where its numbers are kept.
 #[derive(Clone, Debug)]
 struct JointTree {
@@ -89,6 +95,12 @@ struct JointTree {
     matrices: Range<usize>,
     /// The number of joint pairs sharing a body, summed over the tree's bodies.
     pairs: usize,
+}
+
+impl crate::data::heap_size::HeapSize for JointTree {
+    fn heap_size(&self) -> usize {
+        0
+    }
 }
 
 /// The impulse joints of the islands solved as trees, laid out with the joint assembly.
@@ -120,6 +132,23 @@ pub(crate) struct JointTrees {
     rhs: Vec<Real>,
     delta: Vec<Real>,
 }
+crate::data::heap_size::heap_size_fields!(JointTrees {
+    trees,
+    group_starts,
+    joints,
+    body_joints,
+    body_joints_at,
+    body_pairs,
+    matrices,
+    row_vels,
+    row_ids,
+    row_counts,
+    row_kept,
+    row_diag,
+    rhs,
+    delta,
+    ;
+});
 
 /// A row's part on one side of a joint: what it reads of that body's velocity, or what a unit of
 /// its impulse adds to it.
@@ -127,6 +156,12 @@ pub(crate) struct JointTrees {
 struct RowVel {
     linear: Vector,
     angular: AngVector,
+}
+
+impl crate::data::heap_size::HeapSize for RowVel {
+    fn heap_size(&self) -> usize {
+        0
+    }
 }
 
 /// The pair block of joints `x < y` among the `n` joints of one body, counted from the body's

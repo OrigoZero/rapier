@@ -21,6 +21,12 @@ pub struct SoftParticleAttachment {
     pub(crate) impulse: Vector,
 }
 
+impl crate::data::heap_size::HeapSize for SoftParticleAttachment {
+    fn heap_size(&self) -> usize {
+        0
+    }
+}
+
 impl SoftParticleAttachment {
     /// The impulse this attachment applied during the last substep (world axes, positive when
     /// pulling the particle back toward the anchor).

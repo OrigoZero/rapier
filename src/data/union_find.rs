@@ -14,6 +14,11 @@ pub(crate) struct UnionFind {
     /// Set sizes, meaningful at roots only.
     sizes: Vec<u32>,
 }
+crate::data::heap_size::heap_size_fields!(UnionFind {
+    parents,
+    sizes,
+    ;
+});
 
 impl UnionFind {
     /// Resets to `len` singleton sets, reusing the allocations.

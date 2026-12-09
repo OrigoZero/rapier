@@ -20,6 +20,12 @@ pub(crate) struct SolverInertia {
     pub turns: bool,
 }
 
+impl crate::data::heap_size::HeapSize for SolverInertia {
+    fn heap_size(&self) -> usize {
+        0
+    }
+}
+
 #[cfg(feature = "dim3")]
 impl Default for SolverInertia {
     fn default() -> Self {
@@ -47,6 +53,12 @@ pub(crate) struct GyroParams {
     /// the world rotation, so bodies with tilted principal axes are handled correctly.
     pub principal_frame: Rotation,
     pub enabled: bool,
+}
+
+impl crate::data::heap_size::HeapSize for GyroParams {
+    fn heap_size(&self) -> usize {
+        0
+    }
 }
 
 #[cfg(feature = "dim3")]
@@ -92,6 +104,12 @@ pub(crate) struct MultibodyLedger {
     /// of its own links (`VelocitySolver::multibody_self_contacts`,
     /// `VelocitySolver::multibody_bound_out`): its links knocking on one another.
     pub self_contact_only: bool,
+}
+
+impl crate::data::heap_size::HeapSize for MultibodyLedger {
+    fn heap_size(&self) -> usize {
+        0
+    }
 }
 
 /// The solver-body buffers shared by the staged island solver. The actual solve (constraint
@@ -164,6 +182,28 @@ pub(crate) struct VelocitySolver {
     /// read: written by the increment stage, read by the FEM step after it.
     pub ended_vels: Vec<Vector>,
 }
+crate::data::heap_size::heap_size_fields!(VelocitySolver {
+    solver_bodies,
+    solver_vels_increment,
+    solver_approach_increments,
+    generic_solver_vels,
+    generic_solver_vels_increment,
+    multibody_roots,
+    multibody_ledgers,
+    multibody_ledger_poses,
+    multibody_opening_standings,
+    generic_free_vels,
+    multibody_driven,
+    multibody_self_contacts,
+    multibody_bound_out,
+    coupled_rows,
+    #[cfg(feature = "dim3")] solver_gyro,
+    #[cfg(feature = "dim3")] solver_inertia,
+    substep_vels,
+    solver_gravity,
+    ended_vels,
+    ;
+});
 
 /// What a solver body whose gravity comes from the hooks asks them about, and how the answer is
 /// applied: the subject handed to `PhysicsHooks::gravity`, and the per-axis factor the acceleration
@@ -173,6 +213,12 @@ pub(crate) struct VelocitySolver {
 pub(crate) struct SolverGravity {
     pub subject: crate::pipeline::GravitySubject,
     pub scale: Vector,
+}
+
+impl crate::data::heap_size::HeapSize for SolverGravity {
+    fn heap_size(&self) -> usize {
+        0
+    }
 }
 
 impl Default for SolverGravity {

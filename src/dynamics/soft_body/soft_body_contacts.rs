@@ -18,6 +18,12 @@ pub(crate) struct SoftEdgeContact {
     pub tangent_impulse: Vector,
 }
 
+impl crate::data::heap_size::HeapSize for SoftEdgeContact {
+    fn heap_size(&self) -> usize {
+        0
+    }
+}
+
 /// A vertex-vs-surface contact between a surface vertex of another soft body (or of this body:
 /// self contacts) and one of this body's surface elements: the impulses of the last step, matched
 /// by ids for warm starting.
@@ -37,6 +43,12 @@ pub(crate) struct SoftVertexContact {
     pub tangent_impulse: Vector,
 }
 
+impl crate::data::heap_size::HeapSize for SoftVertexContact {
+    fn heap_size(&self) -> usize {
+        0
+    }
+}
+
 /// The progress of one pair's overlap correction across steps: a pair whose volume estimate stops
 /// improving stands its positional correction down after `SoftRecoverySettings::overlap_patience`
 /// steps (a static compression) and re-arms when the estimate drops by `overlap_progress_margin`.
@@ -54,6 +66,12 @@ pub(crate) struct SoftOverlapState {
     pub stalled: bool,
 }
 
+impl crate::data::heap_size::HeapSize for SoftOverlapState {
+    fn heap_size(&self) -> usize {
+        0
+    }
+}
+
 /// The impulses a volume contact accumulated in the last step, per pair and per particle (see
 /// `SoftOverlapConstraint`), plus the rigid side's: the hard constraints warm start from them
 /// before the elastic constraints of the first substep, so resting springs see the contact force.
@@ -68,6 +86,13 @@ pub(crate) struct SoftOverlapWarm {
     /// The rigid side's linear and angular impulse.
     pub rigid: (Vector, AngVector),
 }
+crate::data::heap_size::heap_size_fields!(SoftOverlapWarm {
+    other,
+    own,
+    other_soft,
+    rigid,
+    ;
+});
 
 /// One volume constraint assembled at the last step (a bin of a pair's volume contact, see
 /// `SoftOverlapConstraint`), kept for debug rendering: center, normal (from the owner body into the
@@ -84,6 +109,13 @@ pub struct SoftVolumeContact {
     /// The entries' positions and volume gradients.
     pub gradients: Vec<(Vector, Vector)>,
 }
+crate::data::heap_size::heap_size_fields!(SoftVolumeContact {
+    center,
+    normal,
+    volume,
+    gradients,
+    ;
+});
 
 impl SoftBody {
     /// The world position of the `i`-th vertex of `mesh` (which must belong to `sb`), or `None`

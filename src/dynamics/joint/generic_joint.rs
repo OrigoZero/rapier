@@ -325,6 +325,12 @@ pub struct GenericJoint {
     pub user_data: u128,
 }
 
+impl crate::data::heap_size::HeapSize for GenericJoint {
+    fn heap_size(&self) -> usize {
+        0
+    }
+}
+
 impl Default for GenericJoint {
     fn default() -> Self {
         Self {

@@ -54,6 +54,14 @@ pub struct CCDSolver {
     #[cfg_attr(feature = "serde-serialize", serde(skip))]
     work: crate::counters::CcdWork,
 }
+crate::data::heap_size::heap_size_fields!(CCDSolver {
+    fixed_targets_cache,
+    kinematic_strikes,
+    kinematic_pairs,
+    multibody_pass_start,
+    work,
+    ;
+});
 
 /// The coordinates and rotation of every multibody's joints as a continuous pass began, which a
 /// multibody the pass stops goes back toward ([`CCDSolver::record_multibody_pass_start`]).
@@ -64,6 +72,11 @@ struct MultibodyPassStart {
     /// Every link's joint coordinates and rotation, multibody after multibody, in link order.
     joints: Vec<(SpatialVector, Rotation)>,
 }
+crate::data::heap_size::heap_size_fields!(MultibodyPassStart {
+    multibodies,
+    joints,
+    ;
+});
 
 impl MultibodyPassStart {
     /// The joint coordinates and rotations recorded for the multibody `index`, one entry per

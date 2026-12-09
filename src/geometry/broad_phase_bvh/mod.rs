@@ -165,6 +165,38 @@ pub struct BroadPhaseBvh {
     #[cfg_attr(feature = "serde-serialize", serde(skip))]
     exempt_pairs: Vec<(u32, u32)>,
 }
+crate::data::heap_size::heap_size_fields!(BroadPhaseBvh {
+    tree,
+    workspace,
+    pairs,
+    pair_adjacency,
+    updated_colliders,
+    updated_mask,
+    stale_pairs,
+    prev_updated_leaves,
+    curr_updated_leaves,
+    pending_set_aabb,
+    changes_since_optimize,
+    reinsert_leaf_updates,
+    update_workspace,
+    #[cfg(feature = "parallel")] update_batch_workspace,
+    #[cfg(feature = "parallel")] update_batch_statuses,
+    frame_index,
+    optimization_strategy,
+    adaptive_change_detection_margin,
+    deferred_optimize_pending,
+    forgotten_colliders,
+    max_pairs_per_collider,
+    crowded_colliders,
+    refused_pairs,
+    crowded_mask,
+    new_pair_candidates,
+    nearest_partners,
+    nearest_touched,
+    taken_pairs,
+    exempt_pairs,
+    ;
+});
 
 /// The collider of a pair `(lower index, higher index)` whose room the pair takes under
 /// [`BroadPhaseBvh::max_pairs_per_collider`].
@@ -224,6 +256,11 @@ pub(crate) struct DeferredBvhOptimize {
     tree: Bvh,
     workspace: BvhWorkspace,
 }
+crate::data::heap_size::heap_size_fields!(DeferredBvhOptimize {
+    tree,
+    workspace,
+    ;
+});
 
 impl DeferredBvhOptimize {
     pub(crate) fn run(&mut self) {
@@ -1215,5 +1252,11 @@ mod test {
             fastest < 0.005,
             "a box still moves at {fastest} m/s 10 s after the heap was made"
         );
+    }
+}
+
+impl crate::data::heap_size::HeapSize for PairRoom {
+    fn heap_size(&self) -> usize {
+        0
     }
 }

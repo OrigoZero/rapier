@@ -282,3 +282,12 @@ impl<'a, N: Copy, E> Iterator for InteractionsWithMut<'a, N, E> {
         }))
     }
 }
+
+impl<N: crate::data::heap_size::HeapSize, E: crate::data::heap_size::HeapSize>
+    crate::data::heap_size::HeapSize for InteractionGraph<N, E>
+{
+    fn heap_size(&self) -> usize {
+        let InteractionGraph { graph } = self;
+        crate::data::heap_size::HeapSize::heap_size(graph)
+    }
+}

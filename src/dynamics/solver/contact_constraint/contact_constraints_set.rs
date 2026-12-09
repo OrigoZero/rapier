@@ -59,6 +59,18 @@ pub(crate) struct ContactConstraintsSet {
     #[cfg(feature = "dim3")]
     pub simd_velocity_twist_constraints_builder: Vec<ContactWithTwistFrictionBuilder<SimdReal>>,
 }
+crate::data::heap_size::heap_size_fields!(ContactConstraintsSet {
+    generic_jacobians,
+    interaction_groups,
+    generic_velocity_constraints,
+    generic_order,
+    simd_velocity_coulomb_constraints,
+    #[cfg(feature = "dim3")] simd_velocity_twist_constraints,
+    generic_velocity_constraints_builder,
+    simd_velocity_coulomb_constraints_builder,
+    #[cfg(feature = "dim3")] simd_velocity_twist_constraints_builder,
+    ;
+});
 
 impl ContactConstraintsSet {
     pub fn new() -> Self {

@@ -52,6 +52,19 @@ pub struct SoftBodyCluster {
     #[cfg_attr(feature = "serde-serialize", serde(default))]
     pub(crate) meshes: Vec<Option<super::SoftCollisionMesh>>,
 }
+crate::data::heap_size::heap_size_fields!(SoftBodyCluster {
+    particles,
+    proxy,
+    rotation,
+    cell,
+    shape_matching,
+    shape_matching_target,
+    prev_shape_matching_target,
+    last_gather,
+    shape_impulses,
+    meshes,
+    ;
+});
 
 #[cfg(feature = "serde-serialize")]
 fn invalid_cell() -> u32 {

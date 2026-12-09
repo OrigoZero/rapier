@@ -33,6 +33,12 @@ pub(crate) struct GenericContactConstraintBuilder {
     carried: Real,
 }
 
+impl crate::data::heap_size::HeapSize for GenericContactConstraintBuilder {
+    fn heap_size(&self) -> usize {
+        0
+    }
+}
+
 impl GenericContactConstraintBuilder {
     pub fn invalid() -> Self {
         Self {
@@ -814,6 +820,12 @@ pub(crate) struct GenericContactConstraint {
     /// Each point's closing speed at the start of the step (see
     /// [`crate::geometry::ContactData::closing_speed`]), written back with the impulses.
     pub closing_speed: [Real; MAX_MANIFOLD_POINTS],
+}
+
+impl crate::data::heap_size::HeapSize for GenericContactConstraint {
+    fn heap_size(&self) -> usize {
+        0
+    }
 }
 
 impl GenericContactConstraint {

@@ -62,6 +62,13 @@ pub struct SolverBodies {
     /// indexed like `vels`/`poses` (zero for the others).
     pub planes: Vec<Vector>,
 }
+crate::data::heap_size::heap_size_fields!(SolverBodies {
+    vels,
+    poses,
+    flags,
+    planes,
+    ;
+});
 
 impl SolverBodies {
     pub fn clear(&mut self) {
@@ -250,6 +257,12 @@ pub struct SolverVel<T: ScalarType> {
     padding: [T; 2],
 }
 
+impl<T: ScalarType> crate::data::heap_size::HeapSize for SolverVel<T> {
+    fn heap_size(&self) -> usize {
+        0
+    }
+}
+
 #[repr(C)]
 struct SolverVelRepr {
     data0: SolverBlock,
@@ -329,6 +342,12 @@ pub struct SolverPose<N: ScalarType> {
     pub im: N::Vector,          // 2/3
     #[cfg(feature = "dim2")]
     pub padding: [N; 1],
+}
+
+impl<N: ScalarType> crate::data::heap_size::HeapSize for SolverPose<N> {
+    fn heap_size(&self) -> usize {
+        0
+    }
 }
 
 impl SolverPose<Real> {

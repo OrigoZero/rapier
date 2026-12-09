@@ -93,6 +93,22 @@ pub struct PhysicsPipeline {
     #[cfg(all(feature = "parallel", not(feature = "unsync-callbacks")))]
     thread_pool: Option<std::sync::Arc<rayon::ThreadPool>>,
 }
+crate::data::heap_size::heap_size_fields!(PhysicsPipeline {
+    counters,
+    joint_constraint_indices,
+    joint_selection_primed,
+    broad_phase_events,
+    end_step_collider_aabbs,
+    soft_synced_colliders,
+    quarantine,
+    #[cfg(feature = "parallel")] active_body_handles,
+    sleep_observations,
+    staged_solver,
+    deferred_bvh_inline,
+    ;
+    #[cfg(all(feature = "parallel", not(feature = "unsync-callbacks")))] thread_pool,
+    #[cfg(feature = "parallel")] deferred_bvh,
+});
 
 impl Default for PhysicsPipeline {
     fn default() -> Self {

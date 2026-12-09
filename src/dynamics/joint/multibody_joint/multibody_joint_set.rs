@@ -36,6 +36,12 @@ pub struct MultibodyLinkId {
     pub id: usize,
 }
 
+impl crate::data::heap_size::HeapSize for MultibodyLinkId {
+    fn heap_size(&self) -> usize {
+        0
+    }
+}
+
 impl Default for MultibodyLinkId {
     fn default() -> Self {
         Self {
@@ -74,6 +80,16 @@ pub struct MultibodyJointSet {
     /// manifold classification may be stale and must be rebuilt.
     pub(crate) topology_epoch: u32,
 }
+crate::data::heap_size::heap_size_fields!(MultibodyJointSet {
+    multibodies,
+    rb2mb,
+    connectivity_graph,
+    to_wake_up,
+    to_join,
+    island_chain_events,
+    topology_epoch,
+    ;
+});
 
 impl MultibodyJointSet {
     /// Create a new empty set of multibodies.

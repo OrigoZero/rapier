@@ -47,6 +47,13 @@ pub(crate) struct ElementConstraintAssemblyWorkspace {
     /// Per awake body: its shape constraint count, then its first shape constraint.
     shape_offsets: Vec<usize>,
 }
+crate::data::heap_size::heap_size_fields!(ElementConstraintAssemblyWorkspace {
+    group_dts,
+    offsets,
+    elastic_offsets,
+    shape_offsets,
+    ;
+});
 
 /// The constraint buffers being filled, as raw pointers shared by the per-body fill jobs.
 ///

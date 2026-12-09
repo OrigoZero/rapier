@@ -26,6 +26,17 @@ pub(super) struct SplitWorkspace {
     node_map: Vec<(u32, u32, u32)>,
     node_map_stamp: u32,
 }
+crate::data::heap_size::heap_size_fields!(SplitWorkspace {
+    uf,
+    contact_counts,
+    joint_counts,
+    root_island,
+    contact_nodes,
+    joint_nodes,
+    node_map,
+    node_map_stamp,
+    ;
+});
 
 impl PersistentIslands {
     /// Schedules `island_id` (a body of that island wants to sleep but the island

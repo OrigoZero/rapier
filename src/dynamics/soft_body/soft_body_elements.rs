@@ -54,6 +54,12 @@ pub struct SoftBodyParticle {
     pub(crate) tag: u32,
 }
 
+impl crate::data::heap_size::HeapSize for SoftBodyParticle {
+    fn heap_size(&self) -> usize {
+        0
+    }
+}
+
 #[cfg(feature = "serde-serialize")]
 fn no_tag() -> u32 {
     u32::MAX
@@ -275,6 +281,12 @@ pub struct SoftBodyEdge {
     pub(crate) flow_work: Real,
 }
 
+impl crate::data::heap_size::HeapSize for SoftBodyEdge {
+    fn heap_size(&self) -> usize {
+        0
+    }
+}
+
 impl SoftBodyEdge {
     /// The work plastic flow took out of this edge within the last step, in joules. Both solvers
     /// flow it at every substep: at each flow, the elastic energy it held at that substep's
@@ -403,6 +415,12 @@ pub struct SoftBodyDihedral {
     pub(crate) flow_work: Real,
 }
 
+impl crate::data::heap_size::HeapSize for SoftBodyDihedral {
+    fn heap_size(&self) -> usize {
+        0
+    }
+}
+
 #[cfg(feature = "dim3")]
 impl SoftBodyDihedral {
     /// The work plastic flow took out of this dihedral within the last step, in joules. Both
@@ -466,6 +484,12 @@ pub enum SoftBodyCellModel {
     NeoHookean,
 }
 
+impl crate::data::heap_size::HeapSize for SoftBodyCellModel {
+    fn heap_size(&self) -> usize {
+        0
+    }
+}
+
 /// Number of warm-start impulses stored per cell (the corotational model's strain rows plus its
 /// volumetric row).
 pub(crate) const CELL_IMPULSES: usize = DIM * (DIM + 1) / 2 + 1;
@@ -516,6 +540,12 @@ pub struct SoftBodyCell {
     /// [`Self::flow_work`]).
     #[cfg_attr(feature = "serde-serialize", serde(skip))]
     pub(crate) flow_work: Real,
+}
+
+impl crate::data::heap_size::HeapSize for SoftBodyCell {
+    fn heap_size(&self) -> usize {
+        0
+    }
 }
 
 #[cfg(feature = "serde-serialize")]

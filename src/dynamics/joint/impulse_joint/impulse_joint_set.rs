@@ -73,6 +73,19 @@ pub struct ImpulseJointSet {
     #[cfg_attr(feature = "serde-serialize", serde(skip))]
     selection_epochs: Option<(u32, u32)>,
 }
+crate::data::heap_size::heap_size_fields!(ImpulseJointSet {
+    rb_graph_ids,
+    joint_ids,
+    joint_graph,
+    to_wake_up,
+    to_join,
+    island_events,
+    modified_joints,
+    all_joints_modified,
+    assembly_epoch,
+    selection_epochs,
+    ;
+});
 
 impl ImpulseJointSet {
     /// Creates a new empty set of impulse_joints.

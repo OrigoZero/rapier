@@ -31,6 +31,12 @@ const POS_MASK: CursorInt = (1 << STAGE_SHIFT) - 1;
 #[repr(align(64))]
 struct PaddedCursor(AtomicCursor);
 
+impl crate::data::heap_size::HeapSize for PaddedCursor {
+    fn heap_size(&self) -> usize {
+        0
+    }
+}
+
 /// Completion-gated stage sync with per-worker claim cursors: each worker drains its own static
 /// sub-slice of every stage (for cache affinity), then steals. A stage advances when all its
 /// **work units** completed, not when all workers arrive: a preempted worker's
@@ -49,6 +55,14 @@ pub(super) struct StageSync {
     completed: AtomicUsize,
     cursors: Vec<PaddedCursor>,
 }
+crate::data::heap_size::heap_size_fields!(StageSync {
+    num_workers,
+    published,
+    advance_ticket,
+    completed,
+    cursors,
+    ;
+});
 
 impl StageSync {
     pub(super) fn new(num_workers: usize) -> Self {

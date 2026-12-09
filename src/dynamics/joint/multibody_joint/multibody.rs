@@ -70,6 +70,12 @@ pub(crate) enum MultibodyForces {
 #[derive(Clone, Debug)]
 pub struct MultibodyMassFactorization(LU<f64, Dyn, Dyn>);
 
+impl crate::data::heap_size::HeapSize for MultibodyMassFactorization {
+    fn heap_size(&self) -> usize {
+        0
+    }
+}
+
 impl MultibodyMassFactorization {
     fn new(mass: DMatrix<f64>) -> Self {
         Self(LU::new(mass))
@@ -165,6 +171,12 @@ pub struct MultibodyDofCoupling {
     pub offset: Real,
 }
 
+impl crate::data::heap_size::HeapSize for MultibodyDofCoupling {
+    fn heap_size(&self) -> usize {
+        0
+    }
+}
+
 /// An articulated body simulated using the reduced-coordinates approach.
 #[cfg_attr(feature = "serde-serialize", derive(Serialize, Deserialize))]
 #[derive(Clone, Debug)]
@@ -210,6 +222,31 @@ pub struct Multibody {
     coriolis_w: Vec<OMatrix<Real, AngDim, Dyn>>,
     i_coriolis_dt: Jacobian<Real>,
 }
+crate::data::heap_size::heap_size_fields!(Multibody {
+    links,
+    velocities,
+    damping,
+    armature,
+    frictions,
+    accelerations,
+    body_jacobians,
+    augmented_mass,
+    inv_augmented_mass,
+    augmented_mass_indices,
+    acc_augmented_mass,
+    acc_inv_augmented_mass,
+    ndofs,
+    root_is_dynamic,
+    solver_id,
+    self_contacts_enabled,
+    couplings,
+    workspace,
+    coriolis_v,
+    coriolis_w,
+    i_coriolis_dt,
+    ;
+});
+
 impl Default for Multibody {
     fn default() -> Self {
         Multibody::new()
@@ -2699,6 +2736,11 @@ struct IndexSequence {
     first_to_remove: u32,
     index_map: Vec<usize>,
 }
+crate::data::heap_size::heap_size_fields!(IndexSequence {
+    first_to_remove,
+    index_map,
+    ;
+});
 
 impl IndexSequence {
     const NONE: u32 = u32::MAX;

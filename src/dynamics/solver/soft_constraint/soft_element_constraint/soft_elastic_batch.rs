@@ -211,6 +211,12 @@ pub(crate) struct SoftElasticBatch {
     pub flow_pending: bool,
 }
 
+impl crate::data::heap_size::HeapSize for SoftElasticBatch {
+    fn heap_size(&self) -> usize {
+        0
+    }
+}
+
 impl SoftElasticBatch {
     /// Packs the corotational cells `lanes` (indices into `constraints`, `u32::MAX` for an empty
     /// lane) of one color, as the assembly left them.

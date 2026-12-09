@@ -13,6 +13,11 @@ pub struct Timer {
     #[cfg(feature = "profiler")]
     start: Option<Instant>,
 }
+crate::data::heap_size::heap_size_fields!(Timer {
+    time,
+    #[cfg(feature = "profiler")] start,
+    ;
+});
 
 impl Timer {
     /// Creates a new timer initialized to zero and not started.

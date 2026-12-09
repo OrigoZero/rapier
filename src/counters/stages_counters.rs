@@ -23,6 +23,16 @@ pub struct StagesCounters {
     /// Total time spent propagating user changes.
     pub user_changes: Timer,
 }
+crate::data::heap_size::heap_size_fields!(StagesCounters {
+    update_time,
+    collision_detection_time,
+    island_construction_time,
+    island_constraints_collection_time,
+    solver_time,
+    ccd_time,
+    user_changes,
+    ;
+});
 
 impl StagesCounters {
     /// Create a new counter initialized to zero.

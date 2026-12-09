@@ -28,6 +28,18 @@ pub struct JointConstraintsSet {
     pub velocity_constraints_builder: Vec<JointConstraintBuilder>,
     pub simd_velocity_constraints_builder: Vec<JointConstraintBuilderSimd>,
 }
+crate::data::heap_size::heap_size_fields!(JointConstraintsSet {
+    generic_jacobians,
+    two_body_interactions,
+    generic_two_body_interactions,
+    generic_velocity_constraints,
+    velocity_constraints,
+    simd_velocity_constraints,
+    generic_velocity_constraints_builder,
+    velocity_constraints_builder,
+    simd_velocity_constraints_builder,
+    ;
+});
 
 impl JointConstraintsSet {
     pub fn new() -> Self {

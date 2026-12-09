@@ -56,6 +56,17 @@ pub struct KinematicStrike {
     /// strike that leaves them closer is a contact the next step's narrow phase holds.
     pub separated: bool,
 }
+crate::data::heap_size::heap_size_fields!(KinematicStrike {
+    kinematic_collider,
+    dynamic_collider,
+    point,
+    normal,
+    closing_speed,
+    normal_impulse,
+    tangent_impulse,
+    separated,
+    ;
+});
 
 /// The motion, in one step, of the farthest point of `rb` from its center of mass: the travel of
 /// the center of mass plus the arc the rotation sweeps at the body's farthest extent.
@@ -1040,5 +1051,11 @@ fn report_strike(
         ),
     ] {
         events.handle_collision_event(bodies, colliders, event, None);
+    }
+}
+
+impl crate::data::heap_size::HeapSize for KinematicPairs {
+    fn heap_size(&self) -> usize {
+        crate::data::heap_size::vec_of_plain(&self.0)
     }
 }

@@ -19,6 +19,12 @@ pub(crate) struct SoftBodyIslandEvent {
     pub handle: SoftBodyHandle,
 }
 
+impl crate::data::heap_size::HeapSize for SoftBodyIslandEvent {
+    fn heap_size(&self) -> usize {
+        0
+    }
+}
+
 /// A set of soft bodies that can be handled by a physics pipeline. Inserting a soft body creates
 /// its hidden root rigid body in the [`RigidBodySet`] (see [`SoftBody`]) and its colliders in the
 /// [`ColliderSet`]; removing it removes them, so never remove those yourself.
@@ -35,6 +41,13 @@ pub struct SoftBodySet {
     /// Whether `attached_to` must be rebuilt (a body with attachments was removed).
     pub(super) attached_to_stale: bool,
 }
+crate::data::heap_size::heap_size_fields!(SoftBodySet {
+    bodies,
+    island_events,
+    attached_to,
+    attached_to_stale,
+    ;
+});
 
 impl SoftBodySet {
     /// Creates an empty set.

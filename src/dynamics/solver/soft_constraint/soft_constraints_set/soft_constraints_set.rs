@@ -58,6 +58,25 @@ pub(crate) struct AwakeSoftBody {
     #[cfg(feature = "fem")]
     pub fem: Option<crate::dynamics::solver::soft_fem::AwakeFem>,
 }
+crate::data::heap_size::heap_size_fields!(AwakeSoftBody {
+    ptr,
+    cell_blocks,
+    handle,
+    group,
+    substep_dt,
+    frozen,
+    slot_start,
+    num_particles,
+    shape_constraints,
+    volume_constraints,
+    damping_factor,
+    plastic_flow,
+    torn,
+    contact_approach_speed,
+    awake_clusters,
+    #[cfg(feature = "fem")] fem,
+    ;
+});
 
 // SAFETY: the raw pointer is only dereferenced under the staged solver's stage discipline.
 unsafe impl Send for AwakeSoftBody {}
@@ -81,6 +100,12 @@ pub(crate) struct AwakeCluster {
     pub inv_inertia: AngularInertia,
 }
 
+impl crate::data::heap_size::HeapSize for AwakeCluster {
+    fn heap_size(&self) -> usize {
+        0
+    }
+}
+
 /// The constraints of one parallel color: a range of scalar constraints and a range of
 /// elastic-cell block constraints. The solve addresses them by one virtual index range
 /// `0..len()`: the scalar constraints, then the batches the corotational cells are packed into
@@ -93,6 +118,12 @@ pub(crate) struct SoftColorRange {
     pub batches: Range<usize>,
     /// Range into `elastic_singles`.
     pub singles: Range<usize>,
+}
+
+impl crate::data::heap_size::HeapSize for SoftColorRange {
+    fn heap_size(&self) -> usize {
+        0
+    }
 }
 
 impl SoftColorRange {
@@ -140,6 +171,12 @@ pub(crate) struct SoftGroupLayout {
     pub shape_serial: bool,
 }
 
+impl crate::data::heap_size::HeapSize for SoftGroupLayout {
+    fn heap_size(&self) -> usize {
+        0
+    }
+}
+
 /// One active soft-body cluster for the step: its proxy's solver slot is a virtual rigid body whose
 /// velocity is gathered from the cluster's particles before the joints solve and whose velocity
 /// change is scattered back after. A cluster is active when a joint, impulse or force acts on it.
@@ -168,6 +205,12 @@ pub(crate) struct SoftClusterRecord {
     pub joints_only: bool,
     /// The cluster's FEM side when its body is on the FEM solver (see [`FemClusterSide`]).
     pub fem: Option<FemClusterSide>,
+}
+
+impl crate::data::heap_size::HeapSize for SoftClusterRecord {
+    fn heap_size(&self) -> usize {
+        0
+    }
 }
 
 /// A cluster of a FEM soft body: an impulse on its proxy (linear `P`, angular `L`) reaches the
@@ -259,6 +302,42 @@ pub(crate) struct SoftConstraintsSet {
     /// Workspace of the contact chunking (see `soft_contact_chunks`).
     pub(crate) contact_workspace: super::soft_contact_chunks::ContactChunkWorkspace,
 }
+crate::data::heap_size::heap_size_fields!(SoftConstraintsSet {
+    awake,
+    slots,
+    scalar_constraints,
+    elastic_constraints,
+    #[cfg(feature = "dim3")] elastic_batches,
+    elastic_singles,
+    elastic_lanes,
+    strained,
+    color_ranges,
+    shape_constraints,
+    volume_constraints,
+    volume_grads,
+    overlap_constraints,
+    overlap_grads,
+    overlap_warm_impulses,
+    overlap_particles,
+    contacts,
+    fem_responses,
+    overlap_fem_sides,
+    attachments,
+    attachment_blocks,
+    attachment_block_members,
+    attachment_block_workspace,
+    attachment_shared_workspace,
+    clusters,
+    contact_chunk_constraints,
+    contact_chunks,
+    contact_colors,
+    groups,
+    max_corrective_velocity,
+    element_constraint_workspace,
+    edge_workspace,
+    contact_workspace,
+    ;
+});
 
 impl SoftConstraintsSet {
     pub fn new() -> Self {

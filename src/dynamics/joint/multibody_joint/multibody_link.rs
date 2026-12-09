@@ -33,6 +33,12 @@ pub struct MultibodyLink {
     pub(crate) joint_velocity: RigidBodyVelocity<Real>,
 }
 
+impl crate::data::heap_size::HeapSize for MultibodyLink {
+    fn heap_size(&self) -> usize {
+        0
+    }
+}
+
 impl MultibodyLink {
     /// Creates a new multibody link.
     pub fn new(
@@ -156,5 +162,11 @@ impl DerefMut for MultibodyLinkVec {
     fn deref_mut(&mut self) -> &mut Vec<MultibodyLink> {
         let MultibodyLinkVec(ref mut me) = *self;
         me
+    }
+}
+
+impl crate::data::heap_size::HeapSize for MultibodyLinkVec {
+    fn heap_size(&self) -> usize {
+        crate::data::heap_size::HeapSize::heap_size(&self.0)
     }
 }

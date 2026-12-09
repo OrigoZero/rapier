@@ -49,6 +49,16 @@ pub struct IslandManager {
     /// graph, maintained incrementally.
     pub(crate) persistent: super::PersistentIslands,
 }
+crate::data::heap_size::heap_size_fields!(IslandManager {
+    active_set_epoch,
+    islands,
+    awake_island,
+    free_islands,
+    solve_groups,
+    substep_groups_workspace,
+    persistent,
+    ;
+});
 
 impl IslandManager {
     /// Creates a new empty island manager.

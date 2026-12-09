@@ -16,6 +16,12 @@ pub(crate) struct MultibodyWorkspace {
     /// from it (see `VelocitySolver::integrate_multibody_positions`).
     pub step_end: Option<MultibodyStepEnd>,
 }
+crate::data::heap_size::heap_size_fields!(MultibodyWorkspace {
+    accs,
+    position_forces,
+    step_end,
+    ;
+});
 
 /// How a step left a multibody no row bore on as it ended (`MultibodyWorkspace::step_end`).
 #[cfg_attr(feature = "serde-serialize", derive(Serialize, Deserialize))]
@@ -37,6 +43,13 @@ pub(crate) struct MultibodyStepEnd {
     /// at afresh.
     pub poses: Vec<Pose>,
 }
+crate::data::heap_size::heap_size_fields!(MultibodyStepEnd {
+    standing,
+    continued,
+    velocities,
+    poses,
+    ;
+});
 
 impl MultibodyWorkspace {
     /// Create an empty workspace.

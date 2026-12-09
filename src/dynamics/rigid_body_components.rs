@@ -639,6 +639,12 @@ pub struct RigidBodyVelocity<T: ScalarType> {
     pub angvel: T::AngVector,
 }
 
+impl<T: ScalarType> crate::data::heap_size::HeapSize for RigidBodyVelocity<T> {
+    fn heap_size(&self) -> usize {
+        0
+    }
+}
+
 impl Default for RigidBodyVelocity<Real> {
     fn default() -> Self {
         Self::zero()

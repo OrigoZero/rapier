@@ -295,6 +295,16 @@ pub struct VolumeBin {
     /// the own side's gradients).
     pub impulse: Real,
 }
+crate::data::heap_size::heap_size_fields!(VolumeBin {
+    own,
+    other,
+    volume,
+    normal,
+    center,
+    enabled,
+    impulse,
+    ;
+});
 
 /// The fraction of an element lying in the volume where the depth (offset by the band,
 /// see `patch_vertices`) is positive, the zero crossing interpolated linearly along its

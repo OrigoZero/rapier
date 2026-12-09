@@ -77,6 +77,12 @@ pub struct SoftVertexCandidate {
     pub tangent_impulse: Vector,
 }
 
+impl crate::data::heap_size::HeapSize for SoftVertexCandidate {
+    fn heap_size(&self) -> usize {
+        0
+    }
+}
+
 /// The candidates of one surface vertex against the other side's surface.
 #[cfg_attr(feature = "serde-serialize", derive(Serialize, Deserialize))]
 #[derive(Clone, Debug)]
@@ -88,6 +94,12 @@ pub struct SoftVertexHits {
     /// The vertex crossed the closed surface (seen from behind only, and inside by parity):
     /// the pair is recovery-owned.
     pub crossed: bool,
+}
+
+impl crate::data::heap_size::HeapSize for SoftVertexHits {
+    fn heap_size(&self) -> usize {
+        0
+    }
 }
 
 /// An edge-vs-edge contact candidate (see [`SoftEdgePass`]): the closest points of two
@@ -118,6 +130,12 @@ pub struct SoftEdgeCandidate {
     pub impulse: Real,
     /// The world-space friction impulse the solver applied through it at the last step.
     pub tangent_impulse: Vector,
+}
+
+impl crate::data::heap_size::HeapSize for SoftEdgeCandidate {
+    fn heap_size(&self) -> usize {
+        0
+    }
 }
 
 /// The vertex-vs-surface pass of one side of a pair of soft surfaces: the vertices of
@@ -157,6 +175,21 @@ pub struct SoftVertexPass {
     /// see [`SoftPairContacts::report_impulse`]); `u32::MAX` for a self pass.
     pub(crate) slot_offset: u32,
 }
+crate::data::heap_size::heap_size_fields!(SoftVertexPass {
+    surface,
+    vertices_of,
+    cross_tangled_elements,
+    cross_tangled_vertices,
+    cross_tangled_vb_elements,
+    cross_pairs,
+    hits,
+    candidates,
+    repel_guides,
+    patch_inside_vb,
+    repel_inside,
+    slot_offset,
+    ;
+});
 
 impl SoftVertexPass {
     pub(super) fn clear(&mut self) {
@@ -195,6 +228,14 @@ pub struct SoftEdgePass {
     /// [`SoftPairContacts::report_impulse`]); `u32::MAX` for a self pass.
     pub(crate) slot_offset: u32,
 }
+crate::data::heap_size::heap_size_fields!(SoftEdgePass {
+    own,
+    other,
+    candidates,
+    crossed,
+    slot_offset,
+    ;
+});
 
 /// The volume patches of a crossed pair of closed soft surfaces (see `SoftOverlapConstraint`): the
 /// bins' own side is the surface of `own` (the pair's lower collider).
@@ -208,6 +249,12 @@ pub struct SoftVolumePatch {
     /// The pair's contact slot of the first bin (see [`SoftPairContacts::report_impulse`]).
     pub(crate) slot_offset: u32,
 }
+crate::data::heap_size::heap_size_fields!(SoftVolumePatch {
+    own,
+    bins,
+    slot_offset,
+    ;
+});
 
 /// The volume patch of a closed soft surface intruded by a rigid collider (see
 /// `SoftOverlapConstraint`): the bins (own side only), the surface vertices' depths in the patch
@@ -220,6 +267,13 @@ pub struct SoftRigidPatch {
     pub com: Vector,
     pub rot: Rotation,
 }
+crate::data::heap_size::heap_size_fields!(SoftRigidPatch {
+    bins,
+    depth,
+    com,
+    rot,
+    ;
+});
 
 /// A predictive contact between a surface vertex of a soft-rigid pair and the convex rigid
 /// collider: the support of the vertex itself, which an element's manifold does not give when
@@ -244,6 +298,12 @@ pub(crate) struct SoftRigidVertexContact {
     pub tangent_impulse: Vector,
 }
 
+impl crate::data::heap_size::HeapSize for SoftRigidVertexContact {
+    fn heap_size(&self) -> usize {
+        0
+    }
+}
+
 /// The soft contacts of a soft-rigid pair beside its manifolds, detected again by every update;
 /// each vertex contact carries the impulse the solver applied through it into the next update,
 /// which warm-starts the contact of the same vertex from it.
@@ -255,6 +315,11 @@ pub(crate) struct SoftRigidContacts {
     /// The volume patch of a closed soft surface intruded by the rigid collider.
     pub patch: Option<SoftRigidPatch>,
 }
+crate::data::heap_size::heap_size_fields!(SoftRigidContacts {
+    vertices,
+    patch,
+    ;
+});
 
 /// The contacts of a pair of two soft surfaces: the candidates the narrow phase detected between
 /// them, which the soft-body solver turns into constraints, rebuilt by every update of the pair.
@@ -270,6 +335,12 @@ pub struct SoftPairContacts {
     /// The volume patches of a crossed pair of closed surfaces.
     pub volume: Option<SoftVolumePatch>,
 }
+crate::data::heap_size::heap_size_fields!(SoftPairContacts {
+    vertex_passes,
+    edges,
+    volume,
+    ;
+});
 
 /// The impulse a contact slot reported (see [`SoftPairContacts::impulses`]).
 #[derive(Copy, Clone, Debug)]

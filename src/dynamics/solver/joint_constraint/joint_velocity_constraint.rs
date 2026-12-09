@@ -120,6 +120,14 @@ pub struct JointConstraint<N: ScalarType, const LANES: usize> {
     pub writeback_id: WritebackId,
 }
 
+impl<N: ScalarType, const LANES: usize> crate::data::heap_size::HeapSize
+    for JointConstraint<N, LANES>
+{
+    fn heap_size(&self) -> usize {
+        0
+    }
+}
+
 /// The velocity of the point at `arm` from a body's centre of mass, the body moving at `vel`,
 /// and the centripetal acceleration its turning gives the point.
 #[cfg(feature = "dim3")]
