@@ -48,6 +48,7 @@ no_heap!(
     crate::math::Vector,
     crate::math::Pose,
     crate::math::Rotation,
+    parry::math::Mat3,
     core::time::Duration,
     crate::prelude::BvhOptimizationStrategy,
     crate::geometry::BroadPhasePairEvent,
@@ -82,6 +83,13 @@ impl<A: HeapSize, B: HeapSize> HeapSize for (A, B) {
 impl<A: HeapSize, B: HeapSize, C: HeapSize, D: HeapSize> HeapSize for (A, B, C, D) {
     fn heap_size(&self) -> usize {
         self.0.heap_size() + self.1.heap_size() + self.2.heap_size() + self.3.heap_size()
+    }
+}
+
+#[cfg(feature = "profiler")]
+impl HeapSize for web_time::Instant {
+    fn heap_size(&self) -> usize {
+        0
     }
 }
 

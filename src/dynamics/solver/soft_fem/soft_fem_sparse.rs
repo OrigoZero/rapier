@@ -23,6 +23,14 @@ pub(crate) struct BlockMatrix {
     /// The block values, parallel to `cols`.
     pub blocks: Vec<Matrix>,
 }
+crate::data::heap_size::heap_size_fields!(BlockMatrix {
+    row_offsets,
+    cols,
+    diagonal,
+    blocks,
+    ;
+});
+
 
 impl BlockMatrix {
     /// Builds the pattern of a `num_rows × num_rows` block matrix: the diagonal blocks plus the
@@ -207,6 +215,15 @@ pub(crate) struct ConjugateGradient {
     /// The preconditioned residual.
     z: Vec<Vector>,
 }
+crate::data::heap_size::heap_size_fields!(ConjugateGradient {
+    preconditioner,
+    residual,
+    direction,
+    a_direction,
+    z,
+    ;
+});
+
 
 impl ConjugateGradient {
     /// Updates the block-Jacobi preconditioner from the matrix's diagonal blocks. Must be

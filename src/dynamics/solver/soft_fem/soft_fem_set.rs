@@ -34,6 +34,13 @@ struct ActiveFem {
     params: SoftFemParameters,
 }
 
+impl crate::data::heap_size::HeapSize for ActiveFem {
+    fn heap_size(&self) -> usize {
+        0
+    }
+}
+
+
 /// A constraint side answered by a FEM body, filled by the response stage (see
 /// `SoftFemSet::plan_responses`).
 #[derive(Copy, Clone, Debug)]
@@ -54,6 +61,13 @@ enum FemConstraintRef {
     Cluster(u32),
 }
 
+impl crate::data::heap_size::HeapSize for FemConstraintRef {
+    fn heap_size(&self) -> usize {
+        0
+    }
+}
+
+
 // SAFETY: the pointers are only dereferenced during the solve, where the stage discipline gives
 // exactly one worker access to a given index (same contract as `AwakeSoftBody`).
 unsafe impl Send for ActiveFem {}
@@ -67,6 +81,13 @@ pub(crate) struct AwakeFem {
     pub system: *mut SoftFemSystem,
     pub params: SoftFemParameters,
 }
+
+impl crate::data::heap_size::HeapSize for AwakeFem {
+    fn heap_size(&self) -> usize {
+        0
+    }
+}
+
 
 // SAFETY: same contract as `ActiveFem`.
 unsafe impl Send for AwakeFem {}
@@ -86,6 +107,15 @@ pub(crate) struct SoftFemSet {
     /// Per active body, the constraint sides it answers this step.
     refs: Vec<Vec<FemConstraintRef>>,
 }
+crate::data::heap_size::heap_size_fields!(SoftFemSet {
+    systems,
+    active,
+    groups,
+    fem_of_awake,
+    refs,
+    ;
+});
+
 
 impl SoftFemSet {
     pub fn new() -> Self {
