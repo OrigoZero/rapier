@@ -464,6 +464,13 @@ pub enum SoftBodySolver {
     Fem,
 }
 
+impl crate::data::heap_size::HeapSize for SoftBodySolver {
+    fn heap_size(&self) -> usize {
+        0
+    }
+}
+
+
 /// The constitutive model of a soft body's cells (triangles in 2D, tetrahedra in 3D).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "serde-serialize", derive(Serialize, Deserialize))]

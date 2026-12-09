@@ -59,6 +59,13 @@ pub(super) struct FemCell {
     pub(super) flow_work: Real,
 }
 
+impl crate::data::heap_size::HeapSize for FemCell {
+    fn heap_size(&self) -> usize {
+        0
+    }
+}
+
+
 impl FemCell {
     /// The elastic energy `V₀ Ψ` the cell holds at the corotated strain `strain`: `½ εᵀ T ε`
     /// with the corotational model's constant tangent, or the stable Neo-Hookean energy
@@ -90,6 +97,13 @@ pub(super) struct FemVolumeCell {
     pub(super) stiffness: Real,
     pub(super) beta: Real,
 }
+
+impl crate::data::heap_size::HeapSize for FemVolumeCell {
+    fn heap_size(&self) -> usize {
+        0
+    }
+}
+
 
 /// One distance element (a structural or bending edge) of a FEM soft body.
 ///
@@ -126,6 +140,13 @@ pub(super) struct FemSpring {
     /// the one it flowed to.
     pub(super) flow_work: Real,
 }
+
+impl crate::data::heap_size::HeapSize for FemSpring {
+    fn heap_size(&self) -> usize {
+        0
+    }
+}
+
 
 impl FemSpring {
     /// The element's force at length error `c` (positive pulling its particles together),
@@ -215,6 +236,13 @@ pub(super) struct FemDihedral {
     pub(super) flow_work: Real,
 }
 
+impl crate::data::heap_size::HeapSize for FemDihedral {
+    fn heap_size(&self) -> usize {
+        0
+    }
+}
+
+
 /// The FEM system of one soft body: the block-sparse `A`, its conjugate-gradient workspace, and
 /// the per-particle vectors the two solves work on. The sparsity pattern is built once from the
 /// element graph and kept across steps; the values are refilled every substep.
@@ -284,3 +312,39 @@ pub(crate) struct SoftFemSystem {
     pub(super) column_of: Vec<u32>,
     pub(super) num_columns: usize,
 }
+crate::data::heap_size::heap_size_fields!(SoftFemSystem {
+    topology_version,
+    matrix,
+    cg,
+    cells,
+    cell_blocks,
+    volume_cells,
+    springs,
+    #[cfg(feature = "dim3")] dihedrals,
+    materials,
+    mass,
+    slots,
+    pinned,
+    position,
+    velocity,
+    ended,
+    increment,
+    product,
+    force,
+    damping,
+    stiffness_damping,
+    operator_fresh,
+    rhs,
+    delta,
+    step_matrix,
+    step_cg,
+    direct,
+    direct_valid,
+    response_rhs,
+    response,
+    columns,
+    column_of,
+    num_columns,
+    ;
+});
+

@@ -28,6 +28,16 @@ pub(crate) struct SkylineCholesky {
     /// The permuted right-hand side, then solution, of a solve.
     scratch: Vec<Real>,
 }
+crate::data::heap_size::heap_size_fields!(SkylineCholesky {
+    perm,
+    inv_perm,
+    first,
+    row_start,
+    values,
+    scratch,
+    ;
+});
+
 
 impl SkylineCholesky {
     /// The ordering and envelope of `pattern` (its values are ignored).
