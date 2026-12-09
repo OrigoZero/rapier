@@ -96,6 +96,12 @@ pub(crate) struct SoftScalarConstraint {
     pub flow_work: Real,
 }
 
+impl crate::data::heap_size::HeapSize for SoftScalarConstraint {
+    fn heap_size(&self) -> usize {
+        0
+    }
+}
+
 /// What a creeping element's flow reads besides the constraint: its material (the edge yield,
 /// creep rate, flow directions and plastic bounds) and the rest length or angle it was created
 /// with.

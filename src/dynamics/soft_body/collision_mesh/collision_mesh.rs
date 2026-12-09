@@ -30,6 +30,12 @@ pub struct SoftMeshId {
     pub mesh: u32,
 }
 
+impl crate::data::heap_size::HeapSize for SoftMeshId {
+    fn heap_size(&self) -> usize {
+        0
+    }
+}
+
 /// A collision mesh of a given soft body: what a deformable collider points back to.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde-serialize", derive(Serialize, Deserialize))]
@@ -38,6 +44,12 @@ pub struct SoftMeshRef {
     pub body: crate::dynamics::SoftBodyHandle,
     /// Where the mesh sits in it.
     pub id: SoftMeshId,
+}
+
+impl crate::data::heap_size::HeapSize for SoftMeshRef {
+    fn heap_size(&self) -> usize {
+        0
+    }
 }
 
 /// How a collision mesh's vertices are mapped onto a soft body's computational mesh, as
@@ -57,6 +69,15 @@ pub enum SoftMeshMapping {
         /// Where each vertex rides.
         bindings: Vec<SoftMeshCellBinding>,
     },
+}
+
+impl crate::data::heap_size::HeapSize for SoftMeshMapping {
+    fn heap_size(&self) -> usize {
+        match self {
+            Self::Direct { particles } => crate::data::heap_size::HeapSize::heap_size(particles),
+            Self::Skinned { bindings } => crate::data::heap_size::vec_of_plain(bindings),
+        }
+    }
 }
 
 /// A mesh a soft body collides through: a polyline (2D) or triangle mesh (3D) whose vertices
@@ -153,6 +174,39 @@ pub struct SoftCollisionMesh {
     #[cfg_attr(feature = "serde-serialize", serde(skip))]
     pub(crate) vertex_cache: Vec<Vector>,
 }
+crate::data::heap_size::heap_size_fields!(SoftCollisionMesh {
+    binding,
+    indices,
+    vertices,
+    ring_offsets,
+    ring,
+    vertex_elements_offsets,
+    vertex_elements,
+    #[cfg(feature = "dim3")] edges,
+    #[cfg(feature = "dim3")] element_edges,
+    #[cfg(feature = "dim3")] edge_owners,
+    closed,
+    oriented,
+    rest_signed_volume,
+    inverted,
+    orientation_unreliable,
+    element_cells,
+    id,
+    follows_boundary,
+    collision_enabled,
+    collider,
+    self_contacts,
+    edge_contacts,
+    vertex_contacts,
+    overlap_states,
+    overlap_warm,
+    volume_contacts,
+    crossing_sweep_travel,
+    crossed_partners,
+    topology_version,
+    vertex_cache,
+    ;
+});
 
 /// How a topology change renumbered a soft body's cells and particles (old index to new,
 /// `u32::MAX` removed, empty when unchanged), the split particles as `(copy, source)`, and the

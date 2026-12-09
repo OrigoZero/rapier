@@ -784,3 +784,15 @@ where
         self.index == rhs.index && self.weight == rhs.weight
     }
 }
+
+impl<N: crate::data::heap_size::HeapSize, E: crate::data::heap_size::HeapSize>
+    crate::data::heap_size::HeapSize for Graph<N, E>
+{
+    fn heap_size(&self) -> usize {
+        let Graph { nodes, edges } = self;
+        nodes.capacity() * core::mem::size_of::<Node<N>>()
+            + nodes.iter().map(|n| n.weight.heap_size()).sum::<usize>()
+            + edges.capacity() * core::mem::size_of::<Edge<E>>()
+            + edges.iter().map(|e| e.weight.heap_size()).sum::<usize>()
+    }
+}

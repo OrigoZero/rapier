@@ -58,6 +58,12 @@ pub(crate) struct ContactWithTwistFrictionBuilder<N: ScalarType> {
     carried: N,
 }
 
+impl<N: ScalarType> crate::data::heap_size::HeapSize for ContactWithTwistFrictionBuilder<N> {
+    fn heap_size(&self) -> usize {
+        0
+    }
+}
+
 impl ContactWithTwistFrictionBuilder<SimdReal> {
     pub fn generate(
         manifold_id: [ContactRef; SIMD_WIDTH],
@@ -676,6 +682,12 @@ pub(crate) struct ContactWithTwistFriction<N: ScalarType> {
     /// Each point's closing speed at the start of the step (see
     /// [`crate::geometry::ContactData::closing_speed`]), written back with the impulses.
     pub closing_speed: [N; MAX_MANIFOLD_POINTS],
+}
+
+impl<N: ScalarType> crate::data::heap_size::HeapSize for ContactWithTwistFriction<N> {
+    fn heap_size(&self) -> usize {
+        0
+    }
 }
 
 impl ContactWithTwistFriction<SimdReal> {

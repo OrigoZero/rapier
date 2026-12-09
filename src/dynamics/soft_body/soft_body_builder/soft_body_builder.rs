@@ -35,6 +35,12 @@ pub struct SoftBodyParticleSettings {
     pub gravity_field: bool,
 }
 
+impl crate::data::heap_size::HeapSize for SoftBodyParticleSettings {
+    fn heap_size(&self) -> usize {
+        0
+    }
+}
+
 impl Default for SoftBodyParticleSettings {
     fn default() -> Self {
         Self {

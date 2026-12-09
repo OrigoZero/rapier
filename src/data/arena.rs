@@ -1204,3 +1204,23 @@ mod tests {
         assert_eq!(drained.len(), 0);
     }
 }
+
+impl<T: crate::data::heap_size::HeapSize> crate::data::heap_size::HeapSize for Arena<T> {
+    fn heap_size(&self) -> usize {
+        let Arena {
+            items,
+            generation: _,
+            free,
+            len: _,
+        } = self;
+        items.capacity() * core::mem::size_of::<Entry<T>>()
+            + items
+                .iter()
+                .map(|entry| match entry {
+                    Entry::Free => 0,
+                    Entry::Occupied { value, .. } => value.heap_size(),
+                })
+                .sum::<usize>()
+            + free.capacity() * core::mem::size_of::<core::cmp::Reverse<u32>>()
+    }
+}

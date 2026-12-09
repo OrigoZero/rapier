@@ -39,6 +39,12 @@ pub(crate) struct SoftShapeConstraint {
     pub cfm_gain_block: Matrix,
 }
 
+impl crate::data::heap_size::HeapSize for SoftShapeConstraint {
+    fn heap_size(&self) -> usize {
+        0
+    }
+}
+
 impl SoftShapeConstraint {
     #[inline]
     pub fn update(&mut self, bodies: &SolverBodies) {
@@ -134,6 +140,12 @@ pub(crate) struct SoftVolumeConstraint {
     pub fem: Option<FemVolumeSide>,
 }
 
+impl crate::data::heap_size::HeapSize for SoftVolumeConstraint {
+    fn heap_size(&self) -> usize {
+        0
+    }
+}
+
 /// The FEM side of a volume constraint: its response in `SoftConstraintsSet::fem_responses` from
 /// `start` (one vector per particle), its gain `J A⁻¹Jᵀ`, and the largest particle speed per
 /// unit impulse (the bias cap's `g_max`).
@@ -156,6 +168,12 @@ pub(crate) struct FemOverlapSide {
     pub warm: u32,
     pub gain: Real,
     pub u_max: Real,
+}
+
+impl crate::data::heap_size::HeapSize for FemOverlapSide {
+    fn heap_size(&self) -> usize {
+        0
+    }
 }
 
 /// An intersection-volume constraint (see `SoftRecoverySettings::overlap_constraints`): a scalar
@@ -200,4 +218,10 @@ pub(crate) struct SoftOverlapConstraint {
     /// The narrow-phase pair's contact slot of the constraint's bin (the two colliders and the slot,
     /// `u32::MAX`: none), which reports its impulse.
     pub report: (ColliderHandle, ColliderHandle, u32),
+}
+
+impl crate::data::heap_size::HeapSize for SoftOverlapConstraint {
+    fn heap_size(&self) -> usize {
+        0
+    }
 }

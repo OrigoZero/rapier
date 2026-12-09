@@ -26,6 +26,12 @@ pub struct ImpulseJointReaction {
     pub angular2: AngVector,
 }
 
+impl crate::data::heap_size::HeapSize for ImpulseJointReaction {
+    fn heap_size(&self) -> usize {
+        0
+    }
+}
+
 #[cfg_attr(feature = "serde-serialize", derive(Serialize, Deserialize))]
 #[derive(Clone, Debug, PartialEq)]
 /// An impulse-based joint attached to two bodies.
@@ -67,6 +73,17 @@ pub struct ImpulseJoint {
     #[cfg_attr(feature = "serde-serialize", serde(default = "default_solver_color"))]
     pub(crate) solver_color: u8,
 }
+crate::data::heap_size::heap_size_fields!(ImpulseJoint {
+    body1,
+    body2,
+    data,
+    impulses,
+    reaction,
+    handle,
+    solver_body_ids,
+    solver_color,
+    ;
+});
 
 #[cfg(feature = "serde-serialize")]
 fn default_solver_color() -> u8 {

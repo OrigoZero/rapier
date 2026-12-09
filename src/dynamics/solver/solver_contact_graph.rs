@@ -43,6 +43,11 @@ pub(crate) struct ContactRef {
     pub edge: u32,
     pub manifold: u32,
 }
+crate::data::heap_size::heap_size_fields!(ContactRef {
+    edge,
+    manifold,
+    ;
+});
 
 impl ContactRef {
     /// Sentinel for a padding SIMD lane (no manifold).
@@ -113,6 +118,10 @@ impl Default for GraphPos {
 pub(crate) struct SolverContactGraph {
     buckets: Vec<Vec<ContactRef>>,
 }
+crate::data::heap_size::heap_size_fields!(SolverContactGraph {
+    buckets,
+    ;
+});
 
 impl SolverContactGraph {
     pub(crate) fn new() -> Self {

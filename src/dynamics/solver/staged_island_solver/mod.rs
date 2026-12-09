@@ -73,6 +73,12 @@ struct ChunkSegment {
     /// the last one PADDING-filled.
     len: u32,
 }
+crate::data::heap_size::heap_size_fields!(ChunkSegment {
+    first_chunk,
+    refs,
+    len,
+    ;
+});
 
 // SAFETY: read-only view over storage that is not mutated during the solver
 // scope (same contract as `ManifoldStore`).
@@ -147,6 +153,22 @@ struct GroupLayout {
     /// This group's substep length (`base_dt / num_substeps`).
     dt: Real,
 }
+crate::data::heap_size::heap_size_fields!(GroupLayout {
+    bodies,
+    soft_slots,
+    chunks,
+    colors,
+    overflow,
+    joint_colors,
+    joint_chunks,
+    joint_builders,
+    joint_overflow,
+    joint_trees,
+    num_substeps,
+    num_pgs_iterations,
+    dt,
+    ;
+});
 
 /// Per-group slices of the staged joint layout, persisted alongside the
 /// joint-assembly cache (`staged_joints_valid`) so a reused layout can refill
@@ -164,6 +186,14 @@ struct GroupJointRanges {
     /// The group's joint trees.
     trees: Range<usize>,
 }
+crate::data::heap_size::heap_size_fields!(GroupJointRanges {
+    colors,
+    chunks,
+    builders,
+    overflow,
+    trees,
+    ;
+});
 
 /// State shared between solver workers. Safety: the raw pointers are dereferenced by multiple
 /// workers, sound only under [`run_worker`]'s stage/color discipline — slots reached only via
@@ -329,6 +359,41 @@ pub(crate) struct StagedIslandSolver {
     pub post_solve_ccd_active: Option<bool>,
     sync: StageSync,
 }
+crate::data::heap_size::heap_size_fields!(StagedIslandSolver {
+    contact_constraints,
+    joint_constraints,
+    soft_constraints,
+    #[cfg(feature = "fem")] soft_fem,
+    velocity_solver,
+    chunk_segments,
+    overflow_chunk_refs,
+    color_ranges,
+    groups,
+    grouped_chunk_refs,
+    joint_colors,
+    joint_color_ranges,
+    joint_chunk_lanes,
+    joint_chunk_rows,
+    joint_sig_workspace,
+    joint_overflow_workspace,
+    joint_overflow_range,
+    overflow_workspace,
+    joint_rows,
+    joint_trees,
+    staged_joints_valid,
+    prev_staged_active_set_epoch,
+    prev_staged_assembly_epoch,
+    prev_staged_joint_indices,
+    prev_staged_group_bodies,
+    staged_group_joint_layout,
+    #[cfg(feature = "dim3")] any_gyroscopic,
+    any_ccd_active,
+    any_bouncy,
+    any_approach_increment,
+    post_solve_ccd_active,
+    sync,
+    ;
+});
 
 impl StagedIslandSolver {
     pub fn new() -> Self {

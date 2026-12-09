@@ -14,6 +14,8 @@ mod coarena;
 #[cfg(feature = "alloc")]
 pub(crate) mod graph;
 #[cfg(feature = "alloc")]
+pub mod heap_size;
+#[cfg(feature = "alloc")]
 mod modified_objects;
 #[cfg(feature = "alloc")]
 pub mod pubsub;

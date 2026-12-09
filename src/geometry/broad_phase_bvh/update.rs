@@ -853,6 +853,12 @@ pub(super) struct KeptPartners {
     /// The kept partners, the farthest on top, by [`partner_key`].
     kept: BinaryHeap<PartnerKey>,
 }
+crate::data::heap_size::heap_size_fields!(KeptPartners {
+    room,
+    overfull,
+    kept,
+    ;
+});
 
 /// Offers each new pair to both its colliders under
 /// [`BroadPhaseBvh::max_pairs_per_collider`].

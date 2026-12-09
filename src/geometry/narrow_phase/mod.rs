@@ -34,6 +34,11 @@ struct ColliderGraphIndices {
     contact_graph_index: ColliderGraphIndex,
     intersection_graph_index: ColliderGraphIndex,
 }
+crate::data::heap_size::heap_size_fields!(ColliderGraphIndices {
+    contact_graph_index,
+    intersection_graph_index,
+    ;
+});
 
 impl ColliderGraphIndices {
     fn invalid() -> Self {
@@ -433,6 +438,30 @@ pub struct NarrowPhase {
     #[cfg_attr(feature = "serde-serialize", serde(skip))]
     retired_pairs: Vec<ContactPair>,
 }
+crate::data::heap_size::heap_size_fields!(NarrowPhase {
+    contact_graph,
+    intersection_graph,
+    graph_indices,
+    update_candidates,
+    body_solver_color_masks,
+    body_qualify_info,
+    awake_body_mask,
+    pair_solver_hints,
+    solver_contact_graph,
+    solver_graph_valid,
+    solver_graph_epoch,
+    solver_graph_mb_epoch,
+    solver_graph_dirty,
+    force_event_pairs,
+    force_event_pos,
+    force_event_flagged,
+    force_list_valid,
+    solver_color_todo,
+    soft_self,
+    retired_pairs,
+    ;
+    query_dispatcher,
+});
 
 pub(crate) type ContactManifoldIndex = usize;
 

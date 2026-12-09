@@ -130,6 +130,11 @@ pub struct IntersectionPair {
     /// Was a `CollisionEvent::Started` emitted for this collider?
     pub(crate) start_event_emitted: bool,
 }
+crate::data::heap_size::heap_size_fields!(IntersectionPair {
+    intersecting,
+    start_event_emitted,
+    ;
+});
 
 impl IntersectionPair {
     pub(crate) fn new() -> Self {
@@ -235,6 +240,13 @@ pub struct ContactPair {
     /// the contact candidates of two soft surfaces.
     pub contacts: PairContacts,
 }
+crate::data::heap_size::heap_size_fields!(ContactPair {
+    collider1,
+    collider2,
+    event_status,
+    contacts,
+    ;
+});
 
 /// The contacts of a [`ContactPair`], with a fixed layout: the solver addresses a pair's manifolds
 /// through raw pointers (see `ManifoldStore`), so the offset of the rigid contacts must not depend
@@ -323,6 +335,19 @@ pub struct RigidPairContacts {
     /// other pair.
     pub(crate) soft: Option<Box<SoftRigidContacts>>,
 }
+crate::data::heap_size::heap_size_fields!(RigidPairContacts {
+    manifolds,
+    solver_clusters,
+    solver_clusters_prev,
+    solver_color,
+    solver_color_bodies,
+    workspace,
+    recycle_state,
+    parting,
+    parting_depth,
+    soft,
+    ;
+});
 
 impl RigidPairContacts {
     fn new() -> Self {
@@ -399,6 +424,12 @@ pub(crate) struct ContactRecycleState {
     /// precomputed at the last full update (it depends on whether the pair had
     /// active contacts, which recycling doesn't change).
     pub max_drift: Real,
+}
+
+impl crate::data::heap_size::HeapSize for ContactRecycleState {
+    fn heap_size(&self) -> usize {
+        0
+    }
 }
 
 /// `cos Δθ` between two world rotations (in 3D, computed from the quaternion dot
@@ -857,6 +888,14 @@ pub struct SolverContactGeneric<N: ScalarType, const LANES: usize> {
     pub(crate) padding: [N; 1],
 }
 
+impl<N: ScalarType, const LANES: usize> crate::data::heap_size::HeapSize
+    for SolverContactGeneric<N, LANES>
+{
+    fn heap_size(&self) -> usize {
+        0
+    }
+}
+
 /// The storage type of [`SolverContactGeneric::contact_id`]: one `Real`-sized slot
 /// per lane, so that a lane of the AoSoA struct keeps the same layout as a scalar
 /// contact. At `f32` a slot is exactly the `u32` id; at `f64` the high 32 bits are
@@ -1102,5 +1141,11 @@ mod tests {
             "an unmoved pose drifted by up to {worst} over {n} orientations \
              (rounding noise is {rounding_noise}, the sleep gate allows {allowance} per step)"
         );
+    }
+}
+
+impl crate::data::heap_size::HeapSize for PairEventStatus {
+    fn heap_size(&self) -> usize {
+        0
     }
 }

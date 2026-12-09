@@ -12,6 +12,10 @@ pub(crate) struct Island {
     /// to (all awake bodies share it); every other island is a sleeping chunk.
     pub(super) bodies: Vec<RigidBodyHandle>,
 }
+crate::data::heap_size::heap_size_fields!(Island {
+    bodies,
+    ;
+});
 
 impl Island {
     pub fn singleton(handle: RigidBodyHandle) -> Self {

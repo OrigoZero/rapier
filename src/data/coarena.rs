@@ -158,3 +158,10 @@ impl<T> Coarena<T> {
         (&mut elt1.1, &mut elt2.1)
     }
 }
+
+impl<T: crate::data::heap_size::HeapSize> crate::data::heap_size::HeapSize for Coarena<T> {
+    fn heap_size(&self) -> usize {
+        let Coarena { data } = self;
+        crate::data::heap_size::HeapSize::heap_size(data)
+    }
+}

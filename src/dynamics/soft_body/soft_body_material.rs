@@ -119,6 +119,12 @@ pub struct SoftBodyMaterial {
     pub min_piece: Option<u32>,
 }
 
+impl crate::data::heap_size::HeapSize for SoftBodyMaterial {
+    fn heap_size(&self) -> usize {
+        0
+    }
+}
+
 #[cfg(feature = "serde-serialize")]
 fn default_max_tears_per_step() -> u32 {
     u32::MAX

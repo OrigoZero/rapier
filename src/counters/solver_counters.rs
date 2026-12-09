@@ -23,6 +23,17 @@ pub struct SolverCounters {
     /// Time spent to write force back to user-accessible data.
     pub velocity_writeback_time: Timer,
 }
+crate::data::heap_size::heap_size_fields!(SolverCounters {
+    nconstraints,
+    ncontacts,
+    velocity_resolution_time,
+    velocity_assembly_time,
+    velocity_assembly_time_solver_bodies,
+    velocity_assembly_time_constraints_init,
+    velocity_update_time,
+    velocity_writeback_time,
+    ;
+});
 
 impl SolverCounters {
     /// Creates a new counter initialized to zero.

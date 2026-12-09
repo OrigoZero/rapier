@@ -33,6 +33,12 @@ pub(crate) struct SolveGroup {
     /// `IntegrationParameters::num_internal_pgs_iterations`.
     pub extra_pgs: u32,
 }
+crate::data::heap_size::heap_size_fields!(SolveGroup {
+    body_range,
+    extra_iters,
+    extra_pgs,
+    ;
+});
 
 /// The partition key of a body: its extra substeps in the high half, its extra PGS iterations
 /// in the low half, so the groups sort by substep cadence first.
@@ -71,6 +77,17 @@ pub(crate) struct SubstepGroupsWorkspace {
     /// to, the tension of its joints asks for and the depth of its stack asks for.
     extra: Vec<u32>,
 }
+crate::data::heap_size::heap_size_fields!(SubstepGroupsWorkspace {
+    uf,
+    keys,
+    distinct,
+    offsets,
+    workspace,
+    tension_rates,
+    stack,
+    extra,
+    ;
+});
 
 impl IslandManager {
     /// Recomputes the awake set's substep solve-groups, reordering the awake island's body list so

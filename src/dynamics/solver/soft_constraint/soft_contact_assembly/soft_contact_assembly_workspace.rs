@@ -39,6 +39,11 @@ pub(crate) struct EdgeContactWorkspace {
     /// awake order).
     pub(super) per_body: Vec<BodyContacts>,
 }
+crate::data::heap_size::heap_size_fields!(EdgeContactWorkspace {
+    awake_of,
+    per_body,
+    ;
+});
 
 /// `SoftContactSource::manifold` of the constraints without a manifold point: an edge-vs-edge constraint (its
 /// warm start lives in the owner's `edge_contacts`) or a vertex-vs-surface constraint (`vertex_contacts`).
@@ -103,6 +108,27 @@ pub(super) struct BodyContacts {
     /// (`NEG_INFINITY` outside), and the constraint's cells (center, normal).
     pub(super) rigid_patches: Vec<(ColliderHandle, RigidPatch)>,
 }
+crate::data::heap_size::heap_size_fields!(BodyContacts {
+    contacts,
+    meshes,
+    current_mesh,
+    max_approach_speed,
+    previous,
+    previous_vertex,
+    tangled_elements,
+    tangled_vertices,
+    crossings,
+    cross_tangled_elements,
+    cross_tangled_vertices,
+    cross_tangled_vb_elements,
+    cross_pairs,
+    overlap_constraints,
+    repel_guides,
+    repel_inside,
+    patch_inside_vb,
+    rigid_patches,
+    ;
+});
 
 /// An intersection-volume constraint assembled by one body (see `SoftOverlapConstraint`): the
 /// gradient triples of every simulated particle of the pair, the rigid side if any, and the
@@ -125,6 +151,20 @@ pub(super) struct OverlapConstraintWorkspace {
     /// The pair's contact slot of the constraint's bin (see `SoftOverlapConstraint::report`).
     pub(super) report: (ColliderHandle, ColliderHandle, u32),
 }
+crate::data::heap_size::heap_size_fields!(OverlapConstraintWorkspace {
+    grads,
+    particles,
+    rigid,
+    rigid_pose0,
+    rhs,
+    hard,
+    warm,
+    warm_impulses,
+    warm_rigid,
+    max_bias_velocity,
+    report,
+    ;
+});
 
 /// The contact state one collision mesh owns across steps: what the next step warm-starts from.
 #[derive(Default)]
@@ -143,6 +183,16 @@ pub(super) struct MeshContacts {
     /// `crossed_partners`).
     pub(super) crossed_partners: Vec<crate::geometry::ColliderHandle>,
 }
+crate::data::heap_size::heap_size_fields!(MeshContacts {
+    id,
+    edge_contacts,
+    vertex_contacts,
+    overlap_states,
+    volume_contacts,
+    crossing_sweep_travel,
+    crossed_partners,
+    ;
+});
 
 impl BodyContacts {
     /// Starts assembling the mesh `id`: its contacts go to a list of its own.

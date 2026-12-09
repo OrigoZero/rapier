@@ -165,6 +165,12 @@ pub(crate) struct SoftCellBlock {
     pub inv_a: StrainMatrix,
 }
 
+impl crate::data::heap_size::HeapSize for SoftCellBlock {
+    fn heap_size(&self) -> usize {
+        0
+    }
+}
+
 impl SoftCellBlock {
     /// A block no cell matches.
     pub const EMPTY: Self = Self {
@@ -256,6 +262,12 @@ pub(crate) struct SoftElasticConstraint {
     /// The cell's plastic state through the step, for a cell whose material flows (a plastic
     /// yield and creep rate): it flows at the end of every substep.
     pub flow: Option<SoftCellFlow>,
+}
+
+impl crate::data::heap_size::HeapSize for SoftElasticConstraint {
+    fn heap_size(&self) -> usize {
+        0
+    }
 }
 
 /// The plastic state of a [`SoftElasticConstraint`] through a step: the cell's rest shape flows

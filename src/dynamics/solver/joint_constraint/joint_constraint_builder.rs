@@ -35,6 +35,12 @@ pub struct JointConstraintBuilder {
     rows: usize,
 }
 
+impl crate::data::heap_size::HeapSize for JointConstraintBuilder {
+    fn heap_size(&self) -> usize {
+        0
+    }
+}
+
 /// The impulse `rows` applied over the substep they were solved for: each
 /// row's impulse along its jacobian.
 fn rows_reaction(rows: &[JointConstraint<Real, 1>]) -> ImpulseJointReaction {
@@ -266,6 +272,12 @@ pub struct JointConstraintBuilderSimd {
     step_angular2: <SimdReal as ScalarType>::AngVector,
     /// How many rows the last update built.
     rows: usize,
+}
+
+impl crate::data::heap_size::HeapSize for JointConstraintBuilderSimd {
+    fn heap_size(&self) -> usize {
+        0
+    }
 }
 
 /// The impulse `rows` applied over the substep they were solved for, per lane.

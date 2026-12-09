@@ -24,6 +24,17 @@ pub struct CCDCounters {
     /// The colliders scanned to rebuild the list of fixed targets the fast bodies sweep.
     pub fixed_target_scans: usize,
 }
+crate::data::heap_size::heap_size_fields!(CCDCounters {
+    num_substeps,
+    toi_computation_time,
+    solver_time,
+    broad_phase_time,
+    narrow_phase_time,
+    kinematic_colliders_swept,
+    kinematic_leaves_visited,
+    fixed_target_scans,
+    ;
+});
 
 impl CCDCounters {
     /// Creates a new counter initialized to zero.
@@ -70,6 +81,12 @@ pub struct CcdWork {
     /// The colliders scanned to rebuild the fixed-target list.
     pub fixed_target_scans: usize,
 }
+crate::data::heap_size::heap_size_fields!(CcdWork {
+    kinematic_colliders_swept,
+    kinematic_leaves_visited,
+    fixed_target_scans,
+    ;
+});
 
 impl Display for CCDCounters {
     fn fmt(&self, f: &mut Formatter) -> Result {

@@ -30,6 +30,12 @@ enum IncidentLink {
     Joint(JointLinkKey),
 }
 
+impl crate::data::heap_size::HeapSize for IncidentLink {
+    fn heap_size(&self) -> usize {
+        0
+    }
+}
+
 /// Reusable buffers: the search runs every step and must not allocate once warm.
 #[derive(Clone, Default)]
 #[cfg_attr(feature = "serde-serialize", derive(Serialize, Deserialize))]
@@ -45,6 +51,14 @@ pub(super) struct LocalSplitWorkspace {
     /// immutably borrowed.
     links: Vec<IncidentLink>,
 }
+crate::data::heap_size::heap_size_fields!(LocalSplitWorkspace {
+    visited,
+    stamp,
+    frontier,
+    reached,
+    links,
+    ;
+});
 
 /// The read-only graph the search walks.
 struct IslandGraph<'a> {

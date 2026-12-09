@@ -35,6 +35,12 @@ pub struct GenericJointConstraint {
     pub writeback_id: WritebackId,
 }
 
+impl crate::data::heap_size::HeapSize for GenericJointConstraint {
+    fn heap_size(&self) -> usize {
+        0
+    }
+}
+
 impl Default for GenericJointConstraint {
     fn default() -> Self {
         GenericJointConstraint::invalid()

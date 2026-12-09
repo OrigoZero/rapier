@@ -47,6 +47,12 @@ pub(crate) struct SoftAttachmentConstraint {
     pub impulse: Vector,
 }
 
+impl crate::data::heap_size::HeapSize for SoftAttachmentConstraint {
+    fn heap_size(&self) -> usize {
+        0
+    }
+}
+
 /// A run of attachments solved together: `members` (a range of
 /// `SoftConstraintsSet::attachment_block_members`, indices into its `attachments`) hold distinct
 /// particles that move (free ones, or any on the FEM path) to the rigid body in solver slot
@@ -57,6 +63,12 @@ pub(crate) struct SoftAttachmentConstraint {
 pub(crate) struct SoftAttachmentBlock {
     pub body: u32,
     pub members: Range<usize>,
+}
+
+impl crate::data::heap_size::HeapSize for SoftAttachmentBlock {
+    fn heap_size(&self) -> usize {
+        0
+    }
 }
 
 /// The FEM side of an attachment: `DIM` responses `A⁻¹Jᵀ` (one per particle axis) in

@@ -30,6 +30,12 @@ struct ChunkKey {
     rigid: u32,
 }
 
+impl crate::data::heap_size::HeapSize for ChunkKey {
+    fn heap_size(&self) -> usize {
+        0
+    }
+}
+
 impl ChunkKey {
     fn of(c: &SoftContact) -> Self {
         let (soft, rigid) = if c.other_body != u32::MAX {
@@ -55,6 +61,10 @@ impl ChunkKey {
 struct ColorSlots {
     written: Vec<bool>,
 }
+crate::data::heap_size::heap_size_fields!(ColorSlots {
+    written,
+    ;
+});
 
 impl ColorSlots {
     fn clear(&mut self, num_slots: usize) {
@@ -114,6 +124,20 @@ pub(crate) struct ContactChunkWorkspace {
     /// Per solver slot: the particle colors of the split chunk at hand touching it.
     slot_masks: Vec<u16>,
 }
+crate::data::heap_size::heap_size_fields!(ContactChunkWorkspace {
+    chunk_of_key,
+    constraint_chunk,
+    keys,
+    counts,
+    cursors,
+    color_slots,
+    color_chunks,
+    ordered,
+    chunk_row_offsets,
+    chunk_rows,
+    slot_masks,
+    ;
+});
 
 impl SoftConstraintsSet {
     /// Builds the chunk layout of every group's contact constraints (see the module doc): the chunks of

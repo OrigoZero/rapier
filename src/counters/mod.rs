@@ -33,6 +33,16 @@ pub struct Counters {
     /// Counters for the CCD resolution stage.
     pub ccd: CCDCounters,
 }
+crate::data::heap_size::heap_size_fields!(Counters {
+    enabled,
+    step_time,
+    custom,
+    stages,
+    cd,
+    solver,
+    ccd,
+    ;
+});
 
 impl Counters {
     /// Create a new set of counters initialized to zero.

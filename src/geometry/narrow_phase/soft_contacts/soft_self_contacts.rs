@@ -48,6 +48,19 @@ pub(crate) struct SoftSelfContacts {
     /// Workspace of the self-crossing sweep's tree traversal.
     bvh_workspace: BvhWorkspace,
 }
+crate::data::heap_size::heap_size_fields!(SoftSelfContacts {
+    inverted_cells,
+    inverted_particles,
+    tangled_elements,
+    tangled_vertices,
+    crossings,
+    crossing_sweep_travel_next,
+    vertex_pass,
+    edges,
+    region_bins,
+    bvh_workspace,
+    ;
+});
 
 impl SoftSelfContacts {
     /// The mesh's tangle signal, as the self passes read it.

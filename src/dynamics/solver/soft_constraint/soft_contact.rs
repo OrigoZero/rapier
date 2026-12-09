@@ -129,6 +129,12 @@ pub(crate) struct SoftContact {
     pub impulse_tangent_acc: [Real; DIM - 1],
 }
 
+impl crate::data::heap_size::HeapSize for SoftContact {
+    fn heap_size(&self) -> usize {
+        0
+    }
+}
+
 impl SoftContact {
     /// Current world position of the surface point (barycentric blend of the particles).
     #[inline]

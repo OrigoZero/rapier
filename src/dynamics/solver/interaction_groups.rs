@@ -15,6 +15,15 @@ pub(crate) struct ParallelInteractionGroups {
     groups: Vec<usize>,
     group_colors: Vec<u8>,
 }
+crate::data::heap_size::heap_size_fields!(ParallelInteractionGroups {
+    bodies_color,
+    interaction_indices,
+    interaction_colors,
+    sorted_interactions,
+    groups,
+    group_colors,
+    ;
+});
 
 impl ParallelInteractionGroups {
     pub fn new() -> Self {
@@ -204,6 +213,12 @@ struct InteractionToGroup {
     position: u32,
 }
 
+impl crate::data::heap_size::HeapSize for InteractionToGroup {
+    fn heap_size(&self) -> usize {
+        0
+    }
+}
+
 pub(crate) struct InteractionGroups {
     // The buckets are indexed by the bit index of the `u128` conflict masks.
     bucket_len: [u8; 128],
@@ -217,6 +232,15 @@ pub(crate) struct InteractionGroups {
     pub simd_ref_interactions: Vec<ContactRef>,
     pub nongrouped_ref_interactions: Vec<ContactRef>,
 }
+crate::data::heap_size::heap_size_fields!(InteractionGroups {
+    bucket_len,
+    body_masks,
+    to_group,
+    ref_bucket_slots,
+    simd_ref_interactions,
+    nongrouped_ref_interactions,
+    ;
+});
 
 impl InteractionGroups {
     pub fn new() -> Self {

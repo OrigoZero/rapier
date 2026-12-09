@@ -33,6 +33,12 @@ pub(crate) enum SideVelocities {
     Body(u32),
 }
 
+impl crate::data::heap_size::HeapSize for SideVelocities {
+    fn heap_size(&self) -> usize {
+        0
+    }
+}
+
 /// Where one side of a row reads its jacobian and its weighted jacobian (the jacobian times the
 /// inverse mass).
 #[derive(Copy, Clone, Debug)]
@@ -79,6 +85,12 @@ pub(crate) struct RowSide {
     pub error_sign: Real,
     /// The sign a positive impulse on the row is applied to the side's velocities with.
     pub impulse_sign: Real,
+}
+
+impl crate::data::heap_size::HeapSize for RowSide {
+    fn heap_size(&self) -> usize {
+        0
+    }
 }
 
 impl RowSide {
@@ -166,6 +178,27 @@ pub(crate) struct CoupledRows {
     reduced: Vec<Real>,
     reduced_rhs: Vec<Real>,
 }
+crate::data::heap_size::heap_size_fields!(CoupledRows {
+    engaged,
+    sides,
+    by_velocities,
+    coupled_start,
+    coupled,
+    neighbours,
+    block,
+    block_coupling,
+    matrix,
+    error,
+    impulse,
+    bounds,
+    delta,
+    free,
+    at_upper_bound,
+    free_rows,
+    reduced,
+    reduced_rhs,
+    ;
+});
 
 impl CoupledRows {
     /// Collects the engaged joint rows of `joints` and the coupling between the ones that act on

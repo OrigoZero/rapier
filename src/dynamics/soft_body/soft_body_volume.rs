@@ -23,6 +23,14 @@ pub struct SoftVolumePiece {
     /// balloon).
     pub(crate) inverted: bool,
 }
+crate::data::heap_size::heap_size_fields!(SoftVolumePiece {
+    elements,
+    particles,
+    rest_volume,
+    impulse,
+    inverted,
+    ;
+});
 
 impl SoftVolumePiece {
     /// The piece's boundary elements, as indices into [`SoftBody::boundary`].

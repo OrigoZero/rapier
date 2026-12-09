@@ -31,6 +31,14 @@ pub struct Quarantine {
     /// body pose; consumed by `apply_end_step`.
     pub(super) collider_workspace: Vec<ColliderHandle>,
 }
+crate::data::heap_size::heap_size_fields!(Quarantine {
+    bodies,
+    colliders,
+    soft_bodies,
+    body_workspace,
+    collider_workspace,
+    ;
+});
 
 impl Quarantine {
     /// The rigid-bodies quarantined during the last step.
