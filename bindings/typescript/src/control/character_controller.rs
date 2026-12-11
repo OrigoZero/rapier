@@ -165,6 +165,7 @@ impl RawKinematicCharacterController {
                     flags: QueryFilterFlags::from_bits(filter_flags)
                         .unwrap_or(QueryFilterFlags::empty()),
                     groups: filter_groups.map(crate::geometry::unpack_interaction_groups),
+                    space: None,
                     exclude_collider: Some(handle),
                     exclude_rigid_body: collider_parent,
                     predicate,

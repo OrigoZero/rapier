@@ -288,6 +288,9 @@ pub(crate) fn default_persistent_query_dispatcher()
 
 #[cfg(feature = "alloc")]
 mod collider_components;
+#[cfg(test)]
+#[cfg(all(feature = "dim3", feature = "f32"))]
+mod collider_space_tests;
 mod collider_handle;
 #[cfg(feature = "alloc")]
 pub(crate) mod contact_pair;

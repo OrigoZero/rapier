@@ -407,11 +407,7 @@ impl BroadPhaseBvh {
                 return None;
             }
 
-            if !collider1
-                .flags
-                .collision_groups
-                .test(collider2.flags.collision_groups)
-            {
+            if !collider1.flags.interacts_with(&collider2.flags) {
                 return None;
             }
 

@@ -81,6 +81,7 @@ impl RawDynamicRayCastVehicleController {
                 flags: QueryFilterFlags::from_bits(filter_flags)
                     .unwrap_or(QueryFilterFlags::empty()),
                 groups: filter_groups.map(crate::geometry::unpack_interaction_groups),
+                space: None,
                 predicate,
                 exclude_rigid_body: Some(self.controller.chassis),
                 exclude_collider: None,

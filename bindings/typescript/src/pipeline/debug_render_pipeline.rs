@@ -61,6 +61,7 @@ impl RawDebugRenderPipeline {
                     flags: QueryFilterFlags::from_bits(filter_flags)
                         .unwrap_or(QueryFilterFlags::empty()),
                     groups: None,
+                    space: None,
                     exclude_collider: None,
                     exclude_rigid_body: None,
                     predicate,

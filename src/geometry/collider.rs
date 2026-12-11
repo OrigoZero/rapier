@@ -549,6 +549,23 @@ impl Collider {
         }
     }
 
+    /// The simulation space this collider stands in (see [`ColliderFlags::space`]).
+    pub fn space(&self) -> u32 {
+        self.flags.space
+    }
+
+    /// Moves this collider into the simulation space `space` (see [`ColliderFlags::space`]).
+    ///
+    /// Its position is read in that space's coordinates from then on. The pairs it held with
+    /// colliders of its former space end at the next update, and it meets the colliders of
+    /// its new space as a collider just inserted there would.
+    pub fn set_space(&mut self, space: u32) {
+        if self.flags.space != space {
+            self.changes.insert(ColliderChanges::GROUPS);
+            self.flags.space = space;
+        }
+    }
+
     /// The solver groups for this collider (advanced collision filtering).
     ///
     /// Most users should use `collision_groups()` instead.
@@ -813,6 +830,8 @@ pub struct ColliderBuilder {
     pub collision_groups: InteractionGroups,
     /// The solver groups for the collider being built.
     pub solver_groups: InteractionGroups,
+    /// The simulation space the collider being built stands in.
+    pub space: u32,
     /// Will the collider being built be enabled?
     pub enabled: bool,
     /// The total force magnitude beyond which a contact force event can be emitted.
@@ -840,6 +859,7 @@ impl ColliderBuilder {
             user_data: 0,
             collision_groups: InteractionGroups::all(),
             solver_groups: InteractionGroups::all(),
+            space: 0,
             friction_combine_rule: CoefficientCombineRule::Average,
             restitution_combine_rule: CoefficientCombineRule::Average,
             active_collision_types: ActiveCollisionTypes::default(),
@@ -1320,6 +1340,12 @@ impl ColliderBuilder {
         self
     }
 
+    /// Sets the simulation space the collider stands in (see [`ColliderFlags::space`]).
+    pub fn space(mut self, space: u32) -> Self {
+        self.space = space;
+        self
+    }
+
     /// Sets solver groups (advanced collision filtering for contact resolution).
     ///
     /// Similar to collision_groups but specifically for the contact solver.
@@ -1586,6 +1612,7 @@ impl ColliderBuilder {
             } else {
                 ColliderEnabled::Disabled
             },
+            space: self.space,
         };
         let changes = ColliderChanges::all();
         let pos = ColliderPosition(self.position);

@@ -284,7 +284,7 @@ pub(super) fn process_pair(
         }
 
         // Filter based on collision groups.
-        if !co1.flags.collision_groups.test(co2.flags.collision_groups) {
+        if !co1.flags.interacts_with(&co2.flags) {
             if clear_filtered_pair(pair) {
                 outcome = OUTCOME_CLEARED_IN_GRAPH;
             }
