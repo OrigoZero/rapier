@@ -1081,3 +1081,76 @@ fn kinematic_sweeps_walk_no_fixed_geometry_when_no_dynamic_body_is_in_reach() {
         w.bodies[ball].linvel()
     );
 }
+
+/// The broad phase's deferred tree optimization is run by a free worker of the pool
+/// or, when none has started it by the time the step needs the tree again, by the
+/// step itself, so a step whose other workers are all held by other work goes on.
+/// Every worker of a pool of four but the one the step runs on is held in a job that
+/// lets go only once the steps have returned (or after ten seconds); boxes flying
+/// sideways move every leaf of the tree each step, so each step defers an
+/// optimization, and three steps return well within the hold.
+#[test]
+#[cfg(all(feature = "dim3", feature = "parallel", not(feature = "unsync-callbacks")))]
+fn deferred_tree_optimization_waits_on_no_worker_held_by_other_work() {
+    use crate::pipeline::PhysicsWorld;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
+
+    let mut world = PhysicsWorld::new();
+    world.configure_thread_pool(4).unwrap();
+    for y in 0..2 {
+        for x in 0..8 {
+            for z in 0..8 {
+                let _ = world.insert(
+                    RigidBodyBuilder::dynamic()
+                        .translation(Vector::new(
+                            x as f32 * 1.05 - 4.0,
+                            y as f32 * 1.05,
+                            z as f32 * 1.05 - 4.0,
+                        ))
+                        .linvel(Vector::new(30.0, 0.0, 0.0))
+                        .gravity_scale(0.0)
+                        .can_sleep(false),
+                    ColliderBuilder::cuboid(0.5, 0.5, 0.5),
+                );
+            }
+        }
+    }
+    for _ in 0..5 {
+        world.step();
+    }
+
+    let pool = world.thread_pool().unwrap();
+    let hold = Duration::from_secs(10);
+    let holding = Arc::new(AtomicBool::new(true));
+    let started = Arc::new(AtomicUsize::new(0));
+    for _ in 0..3 {
+        let holding = Arc::clone(&holding);
+        let started = Arc::clone(&started);
+        pool.spawn(move || {
+            started.fetch_add(1, Ordering::AcqRel);
+            let since = Instant::now();
+            while holding.load(Ordering::Acquire) && since.elapsed() < hold {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        });
+    }
+    let waited = Instant::now();
+    while started.load(Ordering::Acquire) < 3 {
+        assert!(waited.elapsed() < hold, "three workers did not take the holding jobs");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+
+    let since = Instant::now();
+    for _ in 0..3 {
+        world.step();
+    }
+    let took = since.elapsed();
+    holding.store(false, Ordering::Release);
+
+    assert!(
+        took < Duration::from_secs(2),
+        "three steps took {took:?} with three of their four workers held by other jobs"
+    );
+}
