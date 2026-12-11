@@ -365,3 +365,76 @@ pub fn removing_a_body_releases_the_solver_colors_of_its_pairs() {
         masks(&narrow_phase)
     );
 }
+
+/// The contact update shares its pairs out between the stepping thread and the
+/// pool workers free to take them, so a worker held by other work holds no step
+/// up. One worker of a pool of four is held in a job that lets go only once the
+/// step has returned (or after ten seconds); a step over a pile of boxes whose
+/// narrow phase has more pairs to update than one block returns well within it.
+#[test]
+#[cfg(all(feature = "dim3", feature = "parallel", not(feature = "unsync-callbacks")))]
+fn contact_update_waits_on_no_worker_held_by_other_work() {
+    use crate::pipeline::PhysicsWorld;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+
+    let mut world = PhysicsWorld::new();
+    world.configure_thread_pool(4).unwrap();
+    let _ = world.insert(
+        RigidBodyBuilder::fixed().translation(Vector::new(0.0, -0.5, 0.0)),
+        ColliderBuilder::cuboid(50.0, 0.5, 50.0),
+    );
+    for y in 0..2 {
+        for x in 0..8 {
+            for z in 0..8 {
+                let _ = world.insert(
+                    RigidBodyBuilder::dynamic()
+                        .translation(Vector::new(
+                            x as f32 * 1.05 - 4.0,
+                            0.55 + y as f32 * 1.05,
+                            z as f32 * 1.05 - 4.0,
+                        ))
+                        .can_sleep(false),
+                    ColliderBuilder::cuboid(0.5, 0.5, 0.5),
+                );
+            }
+        }
+    }
+    for _ in 0..30 {
+        world.step();
+    }
+
+    let pool = world.thread_pool().unwrap();
+    let hold = Duration::from_secs(10);
+    let holding = Arc::new(AtomicBool::new(true));
+    let started = Arc::new(AtomicBool::new(false));
+    {
+        let holding = Arc::clone(&holding);
+        let started = Arc::clone(&started);
+        pool.spawn(move || {
+            started.store(true, Ordering::Release);
+            let since = Instant::now();
+            while holding.load(Ordering::Acquire) && since.elapsed() < hold {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        });
+    }
+    let waited = Instant::now();
+    while !started.load(Ordering::Acquire) {
+        assert!(waited.elapsed() < hold, "no worker took the holding job");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+
+    let since = Instant::now();
+    world.step();
+    let took = since.elapsed();
+    holding.store(false, Ordering::Release);
+
+    let pairs = world.narrow_phase.contact_pairs().count();
+    assert!(pairs > 64, "the pile updates more pairs than one block, read {pairs}");
+    assert!(
+        took < Duration::from_secs(2),
+        "the step took {took:?} with one of its four workers held by another job"
+    );
+}
