@@ -422,10 +422,37 @@ pub(super) struct BodyContinuousResult {
     pub(super) handle: RigidBodyHandle,
     /// The earliest solid impact fraction in `[0, 1]`; `1.0` if the body sweeps freely.
     pub(super) fraction: Real,
+    /// The translation that takes the body, posed at `fraction`, clear of the surface it
+    /// strikes there: along the surface's normal, to a linear slop in front of it. Zero when
+    /// the body sweeps freely.
+    pub(super) clearance: Vector,
     pub(super) pseudo_hits: Vec<PseudoHit>,
 }
 
-/// Casts the fast collider against one target and returns the accepted impact fraction.
+/// An accepted impact: the fraction of the sweep it happens at, and the translation that takes
+/// the fast shape, posed there, a linear slop clear of the target along the contact normal.
+#[derive(Copy, Clone)]
+struct Impact {
+    fraction: Real,
+    clearance: Vector,
+}
+
+impl Impact {
+    /// The impact a proxy sweep reports. The sweep stops where the proxies' cores stand
+    /// `max(slop, radius - slop)` apart, `radius` the sum of the two proxies' radii: shapes
+    /// rounded by two slops or more overlap by a slop there, and the others stand
+    /// `slop - radius` apart. The clearance moves the fast shape along `normal` (pointing from
+    /// the target toward the fast shape) by `min(radius, 2 * slop)`, which leaves the shapes a
+    /// slop apart either way.
+    fn from_proxy_sweep(fraction: Real, normal: Vector, radius: Real, linear_slop: Real) -> Self {
+        Self {
+            fraction,
+            clearance: normal.normalize_or_zero() * radius.min(2.0 * linear_slop),
+        }
+    }
+}
+
+/// Casts the fast collider against one target and returns the accepted impact.
 /// Solid pairs stop only at strictly >0 fractions (on initial overlap, 2D retries with a core
 /// ball while 3D advances); pseudo pairs (sensors, mismatched groups) report any genuine impact.
 /// The target is `shape2` held at `target_pose`.
@@ -439,8 +466,7 @@ fn cast_collider_pair(
     dt: Real,
     linear_slop: Real,
     is_pseudo: bool,
-) -> Option<Real> {
-
+) -> Option<Impact> {
     let sub_shapes: &[FastSubShape] = match &fast.kind {
         FastShapeKind::Convex(sub) => core::slice::from_ref(sub),
         FastShapeKind::Compound(children) => children,
@@ -452,6 +478,7 @@ fn cast_collider_pair(
                 &target_pose,
                 max_fraction,
                 dt,
+                linear_slop,
                 is_pseudo,
             );
         }
@@ -470,6 +497,7 @@ fn cast_collider_pair(
                 &target_pose,
                 max_fraction,
                 dt,
+                linear_slop,
                 is_pseudo,
             );
         }
@@ -481,7 +509,7 @@ fn cast_collider_pair(
     let mut best = None;
     let mut max_fraction = max_fraction;
     for sub in sub_shapes {
-        if let Some(fraction) = cast_sub_shape(
+        if let Some(impact) = cast_sub_shape(
             sub,
             &target,
             shape2,
@@ -490,15 +518,15 @@ fn cast_collider_pair(
             linear_slop,
             is_pseudo,
         ) {
-            best = Some(fraction);
-            max_fraction = fraction;
+            best = Some(impact);
+            max_fraction = impact.fraction;
         }
     }
     best
 }
 
 /// Casts one convex piece of the fast collider against the target collider's shape and
-/// returns the accepted impact fraction (see [`cast_collider_pair`]), or `None`.
+/// returns the accepted impact (see [`cast_collider_pair`]), or `None`.
 fn cast_sub_shape(
     sub: &FastSubShape,
     target: &TargetKind,
@@ -507,7 +535,7 @@ fn cast_sub_shape(
     max_fraction: Real,
     linear_slop: Real,
     is_pseudo: bool,
-) -> Option<Real> {
+) -> Option<Impact> {
     let output = match target {
         TargetKind::Proxy(target_proxy) => {
             let target_sweep = Sweep::constant(target_pose, Vector::ZERO);
@@ -554,14 +582,27 @@ fn cast_sub_shape(
             SweepToiStatus::Hit | SweepToiStatus::Failed | SweepToiStatus::Overlapped
                 if output.fraction <= max_fraction =>
             {
-                Some(output.fraction)
+                Some(Impact {
+                    fraction: output.fraction,
+                    clearance: Vector::ZERO,
+                })
             }
             _ => None,
         };
     }
 
     if 0.0 < output.fraction && output.fraction < max_fraction {
-        return Some(output.fraction);
+        let radius = match target {
+            TargetKind::Proxy(target_proxy) => sub.proxy.radius + target_proxy.radius,
+            // A compound's children carry radii its sweep does not report, so the clearance
+            // takes the pair as rounded, which leaves the shapes a slop apart or more.
+            TargetKind::Composite if matches!(shape2.as_typed_shape(), TypedShape::Compound(_)) => {
+                Real::MAX
+            }
+            // A mesh, polyline or heightfield sweeps its elements as proxies without a radius.
+            TargetKind::Composite => sub.proxy.radius,
+        };
+        return Some(Impact::from_proxy_sweep(output.fraction, output.normal, radius, linear_slop));
     }
 
     #[cfg(feature = "dim2")]
@@ -580,7 +621,8 @@ fn cast_sub_shape(
                 linear_slop,
             );
             if 0.0 < output.fraction && output.fraction < max_fraction {
-                return Some(output.fraction);
+                let radius = core.radius + target_proxy.radius;
+                return Some(Impact::from_proxy_sweep(output.fraction, output.normal, radius, linear_slop));
             }
         }
     }
@@ -598,8 +640,9 @@ fn fallback_nonlinear_fraction(
     target_pose: &Pose,
     max_fraction: Real,
     dt: Real,
+    linear_slop: Real,
     is_pseudo: bool,
-) -> Option<Real> {
+) -> Option<Impact> {
     if dt == 0.0 {
         return None;
     }
@@ -629,10 +672,22 @@ fn fallback_nonlinear_fraction(
 
     let fraction = hit.time_of_impact / dt;
     if is_pseudo {
-        (fraction <= max_fraction).then_some(fraction)
-    } else {
-        (0.0 < fraction && fraction < max_fraction).then_some(fraction)
+        return (fraction <= max_fraction).then_some(Impact {
+            fraction,
+            clearance: Vector::ZERO,
+        });
     }
+    if !(0.0 < fraction && fraction < max_fraction) {
+        return None;
+    }
+    // The cast stops where the shapes touch; the clearance moves the fast shape a slop back
+    // along the normal on its own side, which `normal1` states in its frame at the impact.
+    let pose1 = motion1.position_at_time(hit.time_of_impact);
+    let outward = pose1.rotation * hit.normal1;
+    Some(Impact {
+        fraction,
+        clearance: -outward.normalize_or_zero() * linear_slop,
+    })
 }
 
 /// How the per-body sweep treats *pseudo* pairs (a sensor collider, or mismatched solver
@@ -669,6 +724,7 @@ pub(super) fn sweep_fast_body(
 ) -> BodyContinuousResult {
     let rb1 = &bodies[handle];
     let mut fraction: Real = 1.0;
+    let mut clearance = Vector::ZERO;
     let mut pseudo_hits = Vec::new();
 
     for ch1 in &rb1.colliders.0 {
@@ -737,7 +793,7 @@ pub(super) fn sweep_fast_body(
                 Some(target) => (target.shape.as_ref(), target.pose),
                 None => (co2.shape.as_ref(), target_collider_pose(co2, rb2)),
             };
-            if let Some(hit_fraction) = cast_collider_pair(
+            if let Some(impact) = cast_collider_pair(
                 dispatcher,
                 &fast,
                 shape2,
@@ -751,10 +807,11 @@ pub(super) fn sweep_fast_body(
                     pseudo_hits.push(PseudoHit {
                         ch1: *ch1,
                         ch2,
-                        fraction: hit_fraction,
+                        fraction: impact.fraction,
                     });
                 } else {
-                    fraction = hit_fraction;
+                    fraction = impact.fraction;
+                    clearance = impact.clearance;
                 }
             }
         };
@@ -787,6 +844,7 @@ pub(super) fn sweep_fast_body(
     BodyContinuousResult {
         handle,
         fraction,
+        clearance,
         pseudo_hits,
     }
 }
