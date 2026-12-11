@@ -6,7 +6,7 @@ use crate::dynamics::{
 use crate::geometry::{
     BroadPhaseBvh, Collider, ColliderHandle, ColliderSet, CollisionEvent, NarrowPhase,
 };
-use crate::math::{Real, Rotation, SpatialVector};
+use crate::math::{Real, Rotation, SpatialVector, Vector};
 use crate::parry::bounding_volume::Aabb;
 use crate::pipeline::{EventHandler, PhysicsHooks, QueryFilter};
 use crate::prelude::{ActiveEvents, CollisionEventFlags};
@@ -537,7 +537,10 @@ impl CCDSolver {
     }
 
     /// Clamps each impacted body's `next_position` to the interpolated pose at its impact
-    /// fraction. Pose only — velocities are preserved.
+    /// fraction, moved clear of the surface it strikes by the result's `clearance` (a linear
+    /// slop in front of it), so the next step meets that surface with a speculative contact,
+    /// which the solver holds rigidly, rather than a penetrating one, whose softness lets a
+    /// share of a very fast approach through. Pose only — velocities are preserved.
     ///
     /// A multibody states the poses of its links from its root's pose and its joints'
     /// coordinates, and the next step reads its root's pose back from the root's body and its
@@ -554,7 +557,7 @@ impl CCDSolver {
         pass_start: &MultibodyPassStart,
         results: &mut [BodyContinuousResult],
     ) {
-        let mut struck: Vec<(MultibodyIndex, Real)> = Vec::new();
+        let mut struck: Vec<(MultibodyIndex, Real, Vector)> = Vec::new();
         for result in results.iter() {
             if result.fraction >= 1.0 {
                 continue;
@@ -562,10 +565,15 @@ impl CCDSolver {
             if let Some(link) = multibodies.rigid_body_link(result.handle) {
                 match struck
                     .iter_mut()
-                    .find(|(index, _)| *index == link.multibody)
+                    .find(|(index, _, _)| *index == link.multibody)
                 {
-                    Some((_, fraction)) => *fraction = fraction.min(result.fraction),
-                    None => struck.push((link.multibody, result.fraction)),
+                    Some((_, fraction, clearance)) => {
+                        if result.fraction < *fraction {
+                            *fraction = result.fraction;
+                            *clearance = result.clearance;
+                        }
+                    }
+                    None => struck.push((link.multibody, result.fraction, result.clearance)),
                 }
                 continue;
             }
@@ -575,9 +583,11 @@ impl CCDSolver {
                 &rb.pos.next_position,
                 rb.mprops.local_mprops.local_com,
             );
-            rb.pos.next_position = sweep.transform_at(result.fraction);
+            let mut clamped = sweep.transform_at(result.fraction);
+            clamped.translation += result.clearance;
+            rb.pos.next_position = clamped;
         }
-        for (index, fraction) in &mut struck {
+        for (index, fraction, clearance) in &mut struck {
             let Some(multibody) = multibodies.get_multibody_mut_internal(*index) else {
                 continue;
             };
@@ -588,7 +598,9 @@ impl CCDSolver {
                     &root.pos.next_position,
                     root.mprops.local_mprops.local_com,
                 );
-                root.pos.next_position = sweep.transform_at(*fraction);
+                let mut clamped = sweep.transform_at(*fraction);
+                clamped.translation += *clearance;
+                root.pos.next_position = clamped;
             }
             let start = pass_start.joints_of(*index);
             assert_eq!(
@@ -602,7 +614,7 @@ impl CCDSolver {
             let Some(link) = multibodies.rigid_body_link(result.handle) else {
                 continue;
             };
-            if let Some((_, fraction)) = struck.iter().find(|(index, _)| *index == link.multibody) {
+            if let Some((_, fraction, _)) = struck.iter().find(|(index, _, _)| *index == link.multibody) {
                 result.fraction = *fraction;
             }
         }
