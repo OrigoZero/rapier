@@ -1,5 +1,5 @@
 //! `NarrowPhase::compute_contacts`: the per-step contact-update drivers
-//! (single-threaded loop and broadcast parallel-for over the update
+//! (single-threaded loop and a scoped parallel-for over the update
 //! candidates), plus the deferred solver-graph coloring pass.
 
 use super::pair_update::{
@@ -198,8 +198,13 @@ impl NarrowPhase {
         {
             let edges_ptr = &crate::utils::SyncPtr(self.contact_graph.graph.edges.as_mut_ptr());
             // Stats: (dirty edges, force-full-rebuild — see `OUTCOME_FULL_COMPOSITE`).
-            // Broadcast parallel-for: one broadcast wakes all pool threads at once, then they race
-            // a shared cursor for fixed blocks (rayon's split-and-steal ramp-up costs more than the update).
+            // Scoped parallel-for: the calling thread and up to one helper per other pool worker
+            // race a shared cursor for fixed blocks (rayon's split-and-steal ramp-up costs more
+            // than the update). The calling thread works from the start, a helper only joins in
+            // if a worker takes it while blocks remain, and a helper no worker has taken by the
+            // time the cursor runs out is run by the calling thread itself and finds nothing left
+            // to do. So the update waits on no worker that is busy elsewhere (with the deferred
+            // tree optimization of the broad phase, say) or that the system has not scheduled.
             let process_block =
                 |stats: &mut (Vec<u32>, bool), chunk: &[u32], hooks: &dyn PhysicsHooks| {
                     for (i, id) in chunk.iter().enumerate() {
@@ -255,21 +260,40 @@ impl NarrowPhase {
             let (mut dirty, mut force_full_rebuild) = if update_candidates.len() > BLOCK {
                 let cursor = core::sync::atomic::AtomicUsize::new(0);
                 let candidates = &update_candidates[..];
-                let per_thread = rayon::broadcast(|_| {
-                    let mut stats = (Vec::new(), false);
-                    loop {
-                        let start = cursor.fetch_add(BLOCK, core::sync::atomic::Ordering::Relaxed);
-                        if start >= candidates.len() {
-                            break;
-                        }
-                        let end = (start + BLOCK).min(candidates.len());
-                        process_block(&mut stats, &candidates[start..end], worker_hooks);
+                let drain = |stats: &mut (Vec<u32>, bool)| loop {
+                    let start = cursor.fetch_add(BLOCK, core::sync::atomic::Ordering::Relaxed);
+                    if start >= candidates.len() {
+                        break;
                     }
-                    stats
+                    let end = (start + BLOCK).min(candidates.len());
+                    process_block(stats, &candidates[start..end], worker_hooks);
+                };
+                let helpers = rayon::current_num_threads()
+                    .min(candidates.len().div_ceil(BLOCK))
+                    .saturating_sub(1);
+                let helper_stats: std::sync::Mutex<Vec<(Vec<u32>, bool)>> =
+                    std::sync::Mutex::new(Vec::with_capacity(helpers));
+                let mut own = (Vec::new(), false);
+                rayon::in_place_scope(|scope| {
+                    for _ in 0..helpers {
+                        scope.spawn(|_| {
+                            let mut stats = (Vec::new(), false);
+                            drain(&mut stats);
+                            if !stats.0.is_empty() || stats.1 {
+                                helper_stats
+                                    .lock()
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                    .push(stats);
+                            }
+                        });
+                    }
+                    drain(&mut own);
                 });
-                per_thread
+                helper_stats
+                    .into_inner()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .into_iter()
-                    .fold((Vec::new(), false), |mut a, mut b| {
+                    .fold(own, |mut a, mut b| {
                         a.0.append(&mut b.0);
                         a.1 |= b.1;
                         a
