@@ -11,6 +11,8 @@ use crate::geometry::{BroadPhaseBvh, ColliderHandle, ColliderSet, NarrowPhase};
 use crate::math::{Real, Vector};
 use crate::pipeline::{EventHandler, PhysicsHooks};
 
+#[cfg(feature = "parallel")]
+use super::DeferredBvhHandoff;
 use super::PhysicsPipeline;
 
 /// What one parallel chunk of the body-update pass reduces to: whether any of its bodies
@@ -84,18 +86,12 @@ impl PhysicsPipeline {
             // Deferring is unconditional — the tree this step's pair traversal already
             // walked must stay un-optimized until the join, in every build — but the
             // *execution* needs a spare worker. `step` itself runs inside the pool (see
-            // `PhysicsPipeline::step`), so on a single-worker pool a detached task would
-            // queue behind the `recv` waiting for it: deadlock. Hand those to the join
-            // point instead, which runs them inline.
+            // `PhysicsPipeline::step`), so a single-worker pool has none: its pass goes
+            // straight to the join point, which runs it inline. On a larger pool a worker
+            // that is free takes it, and the join runs it itself if none has started it.
             #[cfg(feature = "parallel")]
             if rayon::current_num_threads() > 1 {
-                let (tx, rx) = std::sync::mpsc::channel();
-                let mut task = task;
-                rayon::spawn(move || {
-                    task.run();
-                    let _ = tx.send(task);
-                });
-                *self.deferred_bvh.get_mut().unwrap() = Some(rx);
+                *self.deferred_bvh.get_mut().unwrap() = Some(DeferredBvhHandoff::spawn(task));
             } else {
                 self.deferred_bvh_inline = Some(task);
             }

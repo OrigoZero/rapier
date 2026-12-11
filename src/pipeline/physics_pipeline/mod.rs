@@ -78,12 +78,11 @@ pub struct PhysicsPipeline {
     /// staged workers. On a non-parallel (or wasm) build it runs with one worker
     /// inline on the calling thread.
     staged_solver: crate::dynamics::StagedIslandSolver,
-    /// Handle on the BVH optimization pass running concurrently with the narrow
-    /// phase and solver (the `Mutex` only exists to keep the pipeline `Sync`; it is
-    /// never contended).
+    /// The BVH optimization pass handed to the pool to run concurrently with the
+    /// narrow phase and solver (the `Mutex` only exists to keep the pipeline `Sync`;
+    /// it is never contended).
     #[cfg(feature = "parallel")]
-    deferred_bvh:
-        std::sync::Mutex<Option<std::sync::mpsc::Receiver<crate::geometry::DeferredBvhOptimize>>>,
+    deferred_bvh: std::sync::Mutex<Option<DeferredBvhHandoff>>,
     /// Deferred BVH optimization that had no spare worker to run on (single-threaded
     /// pool, or `parallel` off): run inline by `join_deferred_bvh_optimize`, i.e. at
     /// the same point of the step where the concurrent one is joined.
@@ -113,6 +112,56 @@ crate::data::heap_size::heap_size_fields!(PhysicsPipeline {
 impl Default for PhysicsPipeline {
     fn default() -> Self {
         PhysicsPipeline::new()
+    }
+}
+
+/// A deferred BVH optimization pass handed to the pool. Whichever takes `pass`
+/// first runs it: the worker that picks the spawned job up, or the join, when no
+/// worker has started it by then. A worker that ran it sends it back on `done`.
+#[cfg(feature = "parallel")]
+struct DeferredBvhHandoff {
+    pass: std::sync::Arc<std::sync::Mutex<Option<crate::geometry::DeferredBvhOptimize>>>,
+    done: std::sync::mpsc::Receiver<crate::geometry::DeferredBvhOptimize>,
+}
+
+#[cfg(feature = "parallel")]
+impl DeferredBvhHandoff {
+    /// Spawns `task` on the current pool and answers the handoff the join reads.
+    fn spawn(task: crate::geometry::DeferredBvhOptimize) -> Self {
+        let pass = std::sync::Arc::new(std::sync::Mutex::new(Some(task)));
+        let (sender, done) = std::sync::mpsc::channel();
+        let claim = std::sync::Arc::clone(&pass);
+        rayon::spawn(move || {
+            let taken = claim
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
+            if let Some(mut task) = taken {
+                task.run();
+                let _ = sender.send(task);
+            }
+        });
+        Self { pass, done }
+    }
+
+    /// The pass, run: here, when no worker has started it, or by the worker
+    /// running it, waited for.
+    fn join(self) -> crate::geometry::DeferredBvhOptimize {
+        let unstarted = self
+            .pass
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        match unstarted {
+            Some(mut task) => {
+                task.run();
+                task
+            }
+            None => self
+                .done
+                .recv()
+                .expect("the deferred BVH optimization task died"),
+        }
     }
 }
 
@@ -152,14 +201,14 @@ impl PhysicsPipeline {
     /// any) and puts the optimized tree back into the broad-phase. Must be called before
     /// anything uses the broad-phase tree again.
     ///
-    /// Waits for the concurrent pass when one was spawned; otherwise runs it here. Both
-    /// paths leave the same tree behind, so the build and the pool size don't change what
-    /// the rest of the step sees.
+    /// Waits for the concurrent pass when a worker is running it; otherwise runs it here,
+    /// so the step waits on no worker that is busy elsewhere or not scheduled. Every path
+    /// leaves the same tree behind, so the build, the pool size and which thread ran the
+    /// pass don't change what the rest of the step sees.
     fn join_deferred_bvh_optimize(&mut self, broad_phase: &mut BroadPhaseBvh) {
         #[cfg(feature = "parallel")]
-        if let Some(rx) = self.deferred_bvh.get_mut().unwrap().take() {
-            let task = rx.recv().expect("the deferred BVH optimization task died");
-            broad_phase.finish_deferred_optimize(task);
+        if let Some(handoff) = self.deferred_bvh.get_mut().unwrap().take() {
+            broad_phase.finish_deferred_optimize(handoff.join());
             return;
         }
 
