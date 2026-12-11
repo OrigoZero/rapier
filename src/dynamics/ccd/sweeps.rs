@@ -774,7 +774,7 @@ pub(super) fn sweep_fast_body(
             if !tier_allows(rb1, rb2, co2) {
                 return;
             }
-            if !co1.flags.collision_groups.test(co2.flags.collision_groups) {
+            if !co1.flags.interacts_with(&co2.flags) {
                 return;
             }
 

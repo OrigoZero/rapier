@@ -43,6 +43,7 @@ impl RawBroadPhase {
                 flags: QueryFilterFlags::from_bits(filter_flags)
                     .unwrap_or(QueryFilterFlags::empty()),
                 groups: filter_groups.map(crate::geometry::unpack_interaction_groups),
+                space: None,
                 exclude_collider: filter_exclude_collider.map(crate::utils::collider_handle),
                 exclude_rigid_body: filter_exclude_rigid_body.map(crate::utils::body_handle),
                 predicate,
@@ -85,6 +86,7 @@ impl RawBroadPhase {
                 flags: QueryFilterFlags::from_bits(filter_flags)
                     .unwrap_or(QueryFilterFlags::empty()),
                 groups: filter_groups.map(crate::geometry::unpack_interaction_groups),
+                space: None,
                 exclude_collider: filter_exclude_collider.map(crate::utils::collider_handle),
                 exclude_rigid_body: filter_exclude_rigid_body.map(crate::utils::body_handle),
                 predicate,
@@ -126,6 +128,7 @@ impl RawBroadPhase {
                 flags: QueryFilterFlags::from_bits(filter_flags)
                     .unwrap_or(QueryFilterFlags::empty()),
                 groups: filter_groups.map(crate::geometry::unpack_interaction_groups),
+                space: None,
                 exclude_collider: filter_exclude_collider.map(crate::utils::collider_handle),
                 exclude_rigid_body: filter_exclude_rigid_body.map(crate::utils::body_handle),
                 predicate,
@@ -174,6 +177,7 @@ impl RawBroadPhase {
                 flags: QueryFilterFlags::from_bits(filter_flags)
                     .unwrap_or(QueryFilterFlags::empty()),
                 groups: filter_groups.map(crate::geometry::unpack_interaction_groups),
+                space: None,
                 exclude_collider: filter_exclude_collider.map(crate::utils::collider_handle),
                 exclude_rigid_body: filter_exclude_rigid_body.map(crate::utils::body_handle),
                 predicate,
@@ -216,6 +220,7 @@ impl RawBroadPhase {
                 flags: QueryFilterFlags::from_bits(filter_flags)
                     .unwrap_or(QueryFilterFlags::empty()),
                 groups: filter_groups.map(crate::geometry::unpack_interaction_groups),
+                space: None,
                 exclude_collider: filter_exclude_collider.map(crate::utils::collider_handle),
                 exclude_rigid_body: filter_exclude_rigid_body.map(crate::utils::body_handle),
                 predicate,
@@ -255,6 +260,7 @@ impl RawBroadPhase {
                 flags: QueryFilterFlags::from_bits(filter_flags)
                     .unwrap_or(QueryFilterFlags::empty()),
                 groups: filter_groups.map(crate::geometry::unpack_interaction_groups),
+                space: None,
                 exclude_collider: filter_exclude_collider.map(crate::utils::collider_handle),
                 exclude_rigid_body: filter_exclude_rigid_body.map(crate::utils::body_handle),
                 predicate,
@@ -296,6 +302,7 @@ impl RawBroadPhase {
                 flags: QueryFilterFlags::from_bits(filter_flags)
                     .unwrap_or(QueryFilterFlags::empty()),
                 groups: filter_groups.map(crate::geometry::unpack_interaction_groups),
+                space: None,
                 exclude_collider: filter_exclude_collider.map(crate::utils::collider_handle),
                 exclude_rigid_body: filter_exclude_rigid_body.map(crate::utils::body_handle),
                 predicate,
@@ -347,6 +354,7 @@ impl RawBroadPhase {
                 flags: QueryFilterFlags::from_bits(filter_flags)
                     .unwrap_or(QueryFilterFlags::empty()),
                 groups: filter_groups.map(crate::geometry::unpack_interaction_groups),
+                space: None,
                 exclude_collider: filter_exclude_collider.map(crate::utils::collider_handle),
                 exclude_rigid_body: filter_exclude_rigid_body.map(crate::utils::body_handle),
                 predicate,
@@ -397,6 +405,7 @@ impl RawBroadPhase {
                 flags: QueryFilterFlags::from_bits(filter_flags)
                     .unwrap_or(QueryFilterFlags::empty()),
                 groups: filter_groups.map(crate::geometry::unpack_interaction_groups),
+                space: None,
                 exclude_collider: filter_exclude_collider.map(crate::utils::collider_handle),
                 exclude_rigid_body: filter_exclude_rigid_body.map(crate::utils::body_handle),
                 predicate,

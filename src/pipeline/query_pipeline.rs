@@ -681,6 +681,9 @@ pub struct QueryFilter<'a> {
     pub flags: QueryFilterFlags,
     /// If set, only colliders with compatible collision groups are included.
     pub groups: Option<InteractionGroups>,
+    /// If set, only colliders standing in this simulation space are included, and the
+    /// query's shapes, points and rays are in that space's coordinates.
+    pub space: Option<u32>,
     /// If set, this specific collider is excluded.
     pub exclude_collider: Option<ColliderHandle>,
     /// If set, all colliders attached to this body are excluded.
@@ -702,6 +705,7 @@ impl QueryFilter<'_> {
                 .groups
                 .map(|grps| collider.flags.collision_groups.test(grps))
                 .unwrap_or(true)
+            && self.space.is_none_or(|space| collider.flags.space == space)
             && self.flags.test(bodies, collider)
             && self.predicate.map(|f| f(handle, collider)).unwrap_or(true)
     }
@@ -778,6 +782,13 @@ impl<'a> QueryFilter<'a> {
     /// be included in the scene query.
     pub fn groups(mut self, groups: InteractionGroups) -> Self {
         self.groups = Some(groups);
+        self
+    }
+
+    /// Only colliders standing in the simulation space `space` will be included in the
+    /// scene query (see [`ColliderFlags::space`]).
+    pub fn space(mut self, space: u32) -> Self {
+        self.space = Some(space);
         self
     }
 

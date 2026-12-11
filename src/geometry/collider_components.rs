@@ -406,6 +406,14 @@ pub struct ColliderFlags {
     pub active_events: ActiveEvents,
     /// Whether or not the collider is enabled.
     pub enabled: ColliderEnabled,
+    /// The simulation space the collider stands in.
+    ///
+    /// Each space has coordinates of its own: two colliders in different spaces may stand
+    /// at the same coordinates and still be nowhere near each other, so they never form a
+    /// pair, touch, overlap or stop each other's continuous motion, whatever their groups
+    /// say. A scene query that names a space (`QueryFilter::space`) sees only its colliders.
+    /// Every collider stands in space `0` unless it is given another.
+    pub space: u32,
 }
 
 impl Default for ColliderFlags {
@@ -417,7 +425,17 @@ impl Default for ColliderFlags {
             active_hooks: ActiveHooks::empty(),
             active_events: ActiveEvents::empty(),
             enabled: ColliderEnabled::Enabled,
+            space: 0,
         }
+    }
+}
+
+impl ColliderFlags {
+    /// Whether two colliders with these flags may interact: they stand in the same space
+    /// and their collision groups admit each other.
+    #[inline]
+    pub fn interacts_with(&self, other: &ColliderFlags) -> bool {
+        self.space == other.space && self.collision_groups.test(other.collision_groups)
     }
 }
 

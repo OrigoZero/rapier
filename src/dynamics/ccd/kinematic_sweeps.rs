@@ -687,7 +687,7 @@ fn find_kinematic_hits(
             {
                 continue;
             }
-            if !co1.flags.collision_groups.test(co2.flags.collision_groups)
+            if !co1.flags.interacts_with(&co2.flags)
                 || !co1.flags.solver_groups.test(co2.flags.solver_groups)
             {
                 continue;
