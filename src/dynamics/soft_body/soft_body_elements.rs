@@ -464,6 +464,7 @@ pub enum SoftBodySolver {
     Fem,
 }
 
+#[cfg(feature = "fem")]
 impl crate::data::heap_size::HeapSize for SoftBodySolver {
     fn heap_size(&self) -> usize {
         0
