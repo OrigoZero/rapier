@@ -840,13 +840,21 @@ pub(super) fn process_pair(
                     origin_radius(co1).max(origin_radius(co2))
                 }
             };
-            // A pair without contacts has an (unknown) separation larger than
-            // the prediction distance. Cap its recycle window by the
-            // prediction distance so an incoming contact can't be missed.
+            // A pair without contacts stands farther apart than the prediction distance by an
+            // unknown margin, so a recycled update of it holds no contact while it may have
+            // come within that distance by its drift. Its window keeps it two linear slops
+            // apart or more: the continuous pass's sweep, which stops a body a slop from a
+            // surface within a quarter slop, then reaches the surface past the sweep's start,
+            // and the body it stops comes to the next update closer than the window allows,
+            // which updates the pair in full and gives it its speculative contact. A wider
+            // window lets a recycled pair start a step at the sweep's stop separation, where
+            // the sweep reports its impact at the start and leaves it to a contact the pair
+            // does not have, and a fast body passes through the surface.
             let max_drift = if rigid.has_any_active_contact() {
                 contact_recycle_distance
             } else {
-                contact_recycle_distance.min(prediction_distance)
+                contact_recycle_distance
+                    .min((prediction_distance - 2.0 * allowed_linear_error).max(0.0))
             };
             rigid.recycle_state = Some(crate::geometry::ContactRecycleState {
                 pos12,
