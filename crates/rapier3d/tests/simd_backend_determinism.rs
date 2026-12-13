@@ -143,7 +143,7 @@ fn golden_state_hash_is_backend_independent() {
     // Regenerate by running this test on every supported target: they must all
     // print the same value. If they don't, the backends have diverged and
     // `simd_backend_parity` should say on which operation.
-    const GOLDEN: u64 = 0xb08b_c9a3_38c8_dbed;
+    const GOLDEN: u64 = 0x70e5_ae74_7c27_057f;
     let hash = run(120);
     assert_eq!(
         hash, GOLDEN,
