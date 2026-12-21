@@ -7,7 +7,7 @@ use crate::prelude::{
     CCDSolver, ColliderBuilder, DefaultBroadPhase, IntegrationParameters, PhysicsPipeline,
     RigidBodyBuilder,
 };
-use std::println;
+use std::{format, println};
 
 use super::*;
 
@@ -437,4 +437,213 @@ fn contact_update_waits_on_no_worker_held_by_other_work() {
         took < Duration::from_secs(2),
         "the step took {took:?} with one of its four workers held by another job"
     );
+}
+
+/// A V-shaped trough of triangles along x (two planes meeting at y = 0), subdivided so a
+/// body resting in it touches one triangle of each slope: two manifolds per pair, on two
+/// contact planes (two clusters when contact clustering applies).
+#[cfg(feature = "dim3")]
+fn trough_trimesh() -> (Vec<Vector>, Vec<[u32; 3]>) {
+    let xs = [-2.0, -1.5, -0.5, 0.5, 1.5, 2.0];
+    let zs = [-1.0, -0.5, 0.0, 0.5, 1.0];
+    let mut vertices = Vec::new();
+    for x in xs {
+        for z in zs {
+            vertices.push(Vector::new(x, f32::abs(z), z));
+        }
+    }
+    let row = zs.len() as u32;
+    let mut indices = Vec::new();
+    for i in 0..xs.len() as u32 - 1 {
+        for j in 0..row - 1 {
+            let a = i * row + j;
+            let b = a + row;
+            indices.push([a, a + 1, b]);
+            indices.push([b, a + 1, b + 1]);
+        }
+    }
+    (vertices, indices)
+}
+
+/// Every contact reference the persistent solver graph holds names a manifold its pair
+/// holds now, and names it once.
+#[cfg(feature = "dim3")]
+fn assert_solver_graph_refs_resolve(narrow_phase: &NarrowPhase, when: &str) {
+    let edges = &narrow_phase.contact_graph.graph.edges;
+    let graph = narrow_phase.solver_graph();
+    let refs: Vec<_> = graph
+        .buckets()
+        .flat_map(|(_, refs)| refs.iter())
+        .chain(graph.generic().iter())
+        .collect();
+    let mut named: Vec<(u32, u32)> = refs.iter().map(|r| (r.edge, r.manifold)).collect();
+    named.sort_unstable();
+    let count = named.len();
+    named.dedup();
+    assert_eq!(
+        named.len(),
+        count,
+        "{when}: the solver graph names a manifold more than once"
+    );
+    for r in refs {
+        let edge = edges.get(r.edge as usize).unwrap_or_else(|| {
+            panic!(
+                "{when}: the solver graph names edge {} of {}",
+                r.edge,
+                edges.len()
+            )
+        });
+        let held = edge.weight.solver_manifolds().len();
+        assert!(
+            (r.manifold as usize) < held,
+            "{when}: the solver graph names manifold {} of a pair holding {held}",
+            r.manifold
+        );
+    }
+}
+
+/// A collider whose triangle mesh gives way to a convex shape while bodies rest on it (a
+/// carved static mesh made a dynamic body's hull) leaves its pairs one manifold each, made
+/// from the new shape, and the solver graph naming each of them once: the pairs' manifold
+/// lists shrink from one per touched triangle (or contact plane) to one, and the solver
+/// resolves every reference it is handed while the bodies then leave the cuboid, one is
+/// removed and another lands. Covered with and without contact clustering, with the shape
+/// change alone and with the body made dynamic in the same step.
+#[test]
+#[cfg(feature = "dim3")]
+pub fn a_mesh_collider_made_convex_under_resting_bodies_leaves_no_stale_solver_contact() {
+    use crate::dynamics::RigidBodyType;
+    use crate::geometry::SharedShape;
+
+    for clustering in [true, false] {
+        for made_dynamic in [false, true] {
+            let when = format!("clustering {clustering}, made dynamic {made_dynamic}");
+            let mut bodies = RigidBodySet::new();
+            let mut colliders = ColliderSet::new();
+            let mut islands = IslandManager::new();
+            let mut broad_phase = DefaultBroadPhase::new();
+            let mut narrow_phase = NarrowPhase::new();
+            let mut impulse_joints = ImpulseJointSet::new();
+            let mut multibody_joints = MultibodyJointSet::new();
+            let mut soft_bodies = SoftBodySet::new();
+            let mut ccd = CCDSolver::new();
+            let mut pipeline = PhysicsPipeline::new();
+            let mut params = IntegrationParameters::default();
+            params.contact_clustering = clustering;
+
+            // The ground the beam falls onto once it is made dynamic.
+            colliders.insert(
+                ColliderBuilder::cuboid(10.0, 0.1, 10.0)
+                    .translation(Vector::new(0.0, -1.6, 0.0))
+                    .build(),
+            );
+            let beam = bodies.insert(RigidBodyBuilder::fixed().build());
+            let (vertices, indices) = trough_trimesh();
+            let beam_collider = colliders.insert_with_parent(
+                ColliderBuilder::trimesh(vertices, indices).unwrap().build(),
+                beam,
+                &mut bodies,
+            );
+            let mut balls = Vec::new();
+            for x in [-1.0, 1.0] {
+                let ball = bodies.insert(
+                    RigidBodyBuilder::dynamic()
+                        .translation(Vector::new(x, 0.44, 0.0))
+                        .build(),
+                );
+                colliders.insert_with_parent(ColliderBuilder::ball(0.3).build(), ball, &mut bodies);
+                balls.push(ball);
+            }
+            let player = bodies.insert(
+                RigidBodyBuilder::dynamic()
+                    .translation(Vector::new(0.0, 0.66, 0.0))
+                    .lock_rotations()
+                    .build(),
+            );
+            colliders.insert_with_parent(
+                ColliderBuilder::capsule_y(0.3, 0.3).build(),
+                player,
+                &mut bodies,
+            );
+
+            macro_rules! step {
+                () => {
+                    pipeline.step(
+                        Vector::new(0.0, -9.81, 0.0),
+                        &params,
+                        &mut islands,
+                        &mut broad_phase,
+                        &mut narrow_phase,
+                        &mut bodies,
+                        &mut colliders,
+                        &mut impulse_joints,
+                        &mut multibody_joints,
+                        &mut soft_bodies,
+                        &mut ccd,
+                        &(),
+                        &(),
+                    )
+                };
+            }
+            for _ in 0..20 {
+                step!();
+            }
+            let most_manifolds = narrow_phase
+                .contact_pairs_with(beam_collider)
+                .map(|pair| pair.solver_manifolds().len())
+                .max()
+                .unwrap_or(0);
+            assert!(
+                most_manifolds >= 2,
+                "{when}: a body resting in the trough touches both slopes ({most_manifolds} solver manifolds)"
+            );
+
+            colliders[beam_collider].set_shape(SharedShape::cuboid(2.0, 0.5, 1.0));
+            if made_dynamic {
+                bodies[beam].set_body_type(RigidBodyType::Dynamic, true);
+            }
+            for frame in 0..60 {
+                if frame == 2 {
+                    // The bodies leave the cuboid's top: the pairs' contacts end in a step that
+                    // keeps the awake set, so the graph is reconciled pair by pair.
+                    for b in balls.iter().chain([&player]) {
+                        bodies[*b].set_linvel(Vector::new(0.0, 3.0, 0.0), true);
+                    }
+                }
+                if frame == 5 {
+                    // A piece falls away and another lands: the pairs' edges are removed
+                    // and reused.
+                    bodies.remove(
+                        balls[0],
+                        &mut islands,
+                        &mut colliders,
+                        &mut impulse_joints,
+                        &mut multibody_joints,
+                        &mut soft_bodies,
+                        true,
+                    );
+                    let crate_body = bodies.insert(
+                        RigidBodyBuilder::dynamic()
+                            .translation(Vector::new(-1.5, 0.75, 0.5))
+                            .build(),
+                    );
+                    colliders.insert_with_parent(
+                        ColliderBuilder::cuboid(0.25, 0.25, 0.25).build(),
+                        crate_body,
+                        &mut bodies,
+                    );
+                }
+                step!();
+                let when = format!("{when}, step {frame}");
+                assert_solver_graph_refs_resolve(&narrow_phase, &when);
+                for pair in narrow_phase.contact_pairs_with(beam_collider) {
+                    let held = pair.rigid().map_or(0, |r| r.manifolds.len());
+                    assert!(
+                        held <= 1,
+                        "{when}: a pair of the cuboid holds {held} manifolds, the trough's triangles' among them"
+                    );
+                }
+            }
+        }
+    }
 }
