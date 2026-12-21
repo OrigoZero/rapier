@@ -183,6 +183,14 @@ pub(super) fn process_pair(
     }
 
     let had_any_active_contact = pair.has_any_active_contact();
+    // Whether the pair's manifolds had unstable ordinals before this update (a composite
+    // workspace, solver clusters or several manifolds). Read before the update, which drops
+    // the workspace and those manifolds when a collider's shape changed: the graph entries
+    // of the dropped ordinals are then reachable through no `graph_pos`, so the update
+    // forces a full rebuild like any composite update.
+    let had_unstable_ordinals = pair.rigid().is_some_and(|r| {
+        r.workspace.is_some() || !r.solver_clusters.is_empty() || r.manifolds.len() > 1
+    });
     let rb_handle1 = co1.parent.map(|p| p.handle);
     let rb_handle2 = co2.parent.map(|p| p.handle);
     let mut outcome = OUTCOME_SKIPPED;
@@ -459,11 +467,24 @@ pub(super) fn process_pair(
             break 'emit_events;
         };
 
+        // Whether the colliders met already, close enough for contact points, at the last
+        // update: a pair that first meets lying inside one another is parting.
+        let met_before = rigid.manifolds.iter().any(|m| !m.points.is_empty());
+
         if co1.changes.contains(ColliderChanges::SHAPE)
             || co2.changes.contains(ColliderChanges::SHAPE)
         {
             // The shape changed so the workspace is no longer valid.
             rigid.workspace = None;
+            // Manifolds made from a composite shape's parts name parts (subshape ids and
+            // poses) of the old shape, and the convex-convex query updates only the first
+            // manifold of the list: drop them with the clusters built from them, so the
+            // query rebuilds the list from the new shape alone.
+            if had_unstable_ordinals {
+                rigid.manifolds.clear();
+                rigid.solver_clusters.clear();
+                rigid.solver_clusters_prev.clear();
+            }
         }
 
         // Soft-vs-rigid against a shape of many parts (a triangle mesh, a heightfield, a
@@ -479,10 +500,6 @@ pub(super) fn process_pair(
             );
         #[cfg(not(feature = "dim3"))]
         let soft_meets_parts = false;
-
-        // Whether the colliders met already, close enough for contact points, at the last
-        // update: a pair that first meets lying inside one another is parting.
-        let met_before = rigid.manifolds.iter().any(|m| !m.points.is_empty());
 
         if soft_meets_parts {
             #[cfg(feature = "dim3")]
@@ -922,10 +939,14 @@ pub(super) fn process_pair(
     }
 
     // Composite pairs have unstable manifold ordinals (see `OUTCOME_FULL_COMPOSITE`),
-    // so signal a full rebuild. Must be checked before the `FULL_CLEAN` shortcut: a
-    // surviving manifold can look "clean" while a dropped sibling leaked its graph slot.
+    // so signal a full rebuild, as does a pair that held unstable ordinals before this
+    // update (a composite shape replaced by a convex one). Must be checked before the
+    // `FULL_CLEAN` shortcut: a surviving manifold can look "clean" while a dropped
+    // sibling leaked its graph slot.
     if outcome == OUTCOME_FULL
-        && (part_manifolds || pair.rigid().is_some_and(|r| r.workspace.is_some()))
+        && (part_manifolds
+            || had_unstable_ordinals
+            || pair.rigid().is_some_and(|r| r.workspace.is_some()))
     {
         return OUTCOME_FULL_COMPOSITE;
     }
