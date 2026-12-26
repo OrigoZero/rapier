@@ -129,7 +129,9 @@ fn detect_rigid_vertices(
             candidates.extend(mesh.element(element).iter().map(|&v| (v, mi as u32)));
         }
     }
-    candidates.sort_unstable_by_key(|c| c.0);
+    // By vertex, and a vertex's manifolds in their own order: of two that agree with its direction
+    // equally, the later one holds it.
+    candidates.sort_unstable();
     let pose = other_co.position();
     let skins = soft_co.contact_skin() + other_co.contact_skin();
     // A manifold's force direction on the surface (the mesh's elements and a convex shape
