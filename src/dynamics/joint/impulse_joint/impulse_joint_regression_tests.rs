@@ -414,6 +414,40 @@ fn a_hinge_chain_held_to_a_plane_falls_to_rest_without_climbing() {
     assert!(failed.is_empty(), "the chain climbed or came apart: {failed:?}");
 }
 
+/// The chain of [`planar_hinge_chain`] with the torso's turning locked alone, hinged about the
+/// Y-Z diagonal, falls to rest whatever way its hinges' axes round: every component of the axis
+/// a rounding step either side of the diagonal's, no body climbs above the 1.30 m the torso
+/// starts at and every hinge holds its anchors within 2 cm, at 30 steps a second in 4 substeps,
+/// 60 in 4 and 2 and 120 in 2. The thigh's anchors part along the plane's normal at the square
+/// of its turn about the diagonal, and a joint row that held them through a turn of rounding
+/// size threw 3 of these 108 chains, up to 2.98 m high: other ones on a processor that rounds
+/// the hinges' frames another way.
+#[test]
+#[cfg(feature = "dim3")]
+fn a_hinge_chain_held_to_a_plane_falls_to_rest_whatever_way_its_axes_round() {
+    let step = |of: Real, steps: i32| of + steps as Real * 0.5 * Real::EPSILON;
+    let mut failed = Vec::new();
+    for steps in 0..27 {
+        let (x, y, z) = (steps % 3 - 1, steps / 3 % 3 - 1, steps / 9 - 1);
+        let diagonal = Vector::new(0.0, 1.0, 1.0).normalize();
+        let axis = Vector::new(step(0.0, x), step(diagonal.y, y), step(diagonal.z, z));
+        for (rate, substeps) in [(30.0, 4), (60.0, 4), (60.0, 2), (120.0, 2)] {
+            let (peak, gap) = planar_hinge_chain(0.0, axis, false, false, 1.0 / rate, substeps);
+            if !(peak <= 1.31 && gap <= 0.02) {
+                failed.push(alloc::format!(
+                    "axis off by {x}, {y}, {z} steps, {rate} Hz x {substeps}: \
+                     peak {peak} m, gap {gap} m"
+                ));
+            }
+        }
+    }
+    assert!(
+        failed.is_empty(),
+        "{} of 108 chains climbed or came apart: {failed:?}",
+        failed.len()
+    );
+}
+
 /// The chain of [`planar_hinge_chain`] with the torso's turning locked alone, hinged about Z,
 /// free or sprung, falls to rest at 120 steps a second in 1 substep at the origin and 704 to
 /// 720 m out along X: no body climbs above the 1.30 m the torso starts at and every hinge holds

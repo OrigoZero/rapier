@@ -8,7 +8,7 @@ use crate::dynamics::solver::joint_constraint::joint_velocity_constraint::{
     JointConstraint, WritebackId,
 };
 use crate::dynamics::{IntegrationParameters, JointIndex};
-use crate::math::{DIM, Real};
+use crate::math::{DIM, Real, SPATIAL_DIM};
 use crate::utils;
 #[cfg(feature = "dim3")]
 use crate::utils::OrthonormalBasis;
@@ -19,7 +19,7 @@ use crate::utils::{
 
 #[cfg(not(feature = "std"))]
 use simba::scalar::ComplexField as _;
-use simba::simd::SimdComplexField as _;
+use simba::simd::{SimdBool as _, SimdComplexField as _};
 
 use crate::num::FloatConst;
 #[cfg(feature = "dim2")]
@@ -83,6 +83,20 @@ impl AngularLimitParams<Real> {
 /// rad of that subspace, far above the rounding a pose carries and far below any direction the
 /// bodies are built to move along.
 const DEPENDENT_ROW_TOLERANCE: Real = 1.0e-10;
+
+/// The share of the inverse mass a row would have left were its bodies free to translate along
+/// every axis, below which what their translation locks leave it is too little to hold it with.
+///
+/// Translation locks take rows a free body holds easily down to nothing at some poses and to
+/// next to nothing at the poses around them. A link held to a plane and hinged at both ends about
+/// an axis slanted across it parts its anchors along the plane's normal at the square of its turn
+/// `φ` about that axis, so what the joint's other rows leave of the row holding them is a
+/// velocity `φ` times the turning's, and correcting an error with it takes an impulse `1 / φ`
+/// times the error's: an impulse whose sign follows the turn's, and which throws the chain from
+/// a turn no larger than the rounding of its frames. `4e-3` is a turn of a few degrees. The row
+/// has no hold on the bodies there, and next to nothing for it to hold: the error it would
+/// correct grows as slowly as the velocity it reads.
+const UNLOCKED_SHARE_TOLERANCE: Real = 4.0e-3;
 
 /// The least `cos²(θ / 2)` [`JointConstraintHelper::angle_gradient`] divides by, for a swing `θ`
 /// away from the limited axis: `cos²(89.5°)`, a swing within half a degree of a half turn.
@@ -848,6 +862,59 @@ impl<N: ScalarType> JointConstraintHelper<N> {
         .with_lhs_scale(body1, body2)
     }
 
+    /// The inverse mass orthogonalization would leave each row were the bodies free to translate
+    /// along every axis, which [`Self::finalize_constraints`] measures what it does leave the row
+    /// against. Zero where neither body has its translation locked along some axes and free along
+    /// others, so nothing is asked of the rows there.
+    fn unlocked_inverse_masses<const LANES: usize>(
+        constraints: &[JointConstraint<N, LANES>],
+    ) -> [N; SPATIAL_DIM] {
+        let mut masses = [N::zero(); SPATIAL_DIM];
+        let (im1, im2) = (constraints[0].im1, constraints[0].im2);
+        // A body's inverse mass is the same along each axis its translation is free on.
+        let along_free_axes = |im: N::Vector| (1..DIM).fold(im[0], |most, i| most.simd_max(im[i]));
+        let (free1, free2) = (along_free_axes(im1), along_free_axes(im2));
+        let taken = (0..DIM).fold(N::zero(), |taken, i| {
+            taken + (free1 - im1[i]) + (free2 - im2[i])
+        });
+        let locked = taken.simd_gt(N::zero());
+        if locked.none() {
+            return masses;
+        }
+
+        let im = free1 + free2;
+        // A group holds at most one row an axis.
+        let mut rows = [constraints[0]; SPATIAL_DIM];
+        let rows = &mut rows[..constraints.len()];
+        rows.copy_from_slice(constraints);
+        for j in 0..rows.len() {
+            let c_j = rows[j];
+            let dot_jj = c_j.lin_jac.gdot(c_j.lin_jac) * im
+                + c_j.ii_ang_jac1.gdot(c_j.ang_jac1)
+                + c_j.ii_ang_jac2.gdot(c_j.ang_jac2);
+            masses[j] = dot_jj.select(locked, N::zero());
+
+            if c_j.impulse_bounds != [-N::splat(Real::MAX), N::splat(Real::MAX)] {
+                continue;
+            }
+
+            let independent = dot_jj.simd_gt(c_j.lhs_scale * N::splat(DEPENDENT_ROW_TOLERANCE));
+            let inv_dot_jj = crate::utils::simd_inv(dot_jj).select(independent, N::zero());
+            for c_i in &mut rows[j + 1..] {
+                let dot_ij = c_i.lin_jac.gdot(c_j.lin_jac) * im
+                    + c_i.ii_ang_jac1.gdot(c_j.ang_jac1)
+                    + c_i.ii_ang_jac2.gdot(c_j.ang_jac2);
+                let coeff = dot_ij * inv_dot_jj;
+                c_i.lin_jac -= c_j.lin_jac * coeff;
+                c_i.ang_jac1 -= c_j.ang_jac1 * coeff;
+                c_i.ang_jac2 -= c_j.ang_jac2 * coeff;
+                c_i.ii_ang_jac1 -= c_j.ii_ang_jac1 * coeff;
+                c_i.ii_ang_jac2 -= c_j.ii_ang_jac2 * coeff;
+            }
+        }
+        masses
+    }
+
     /// Orthogonalize the constraints and set their inv_lhs field.
     pub fn finalize_constraints<const LANES: usize>(constraints: &mut [JointConstraint<N, LANES>]) {
         let len = constraints.len();
@@ -857,6 +924,7 @@ impl<N: ScalarType> JointConstraintHelper<N> {
         }
 
         let imsum = constraints[0].im1 + constraints[0].im2;
+        let unlocked = Self::unlocked_inverse_masses(constraints);
 
         // Use the modified Gram-Schmidt orthogonalization.
         for j in 0..len {
@@ -867,8 +935,10 @@ impl<N: ScalarType> JointConstraintHelper<N> {
 
             // A row with no inverse mass left, because the bodies' locks or the rows before it
             // already hold what it asks for, is emptied: it then gets a zero `inv_lhs` and
-            // removes nothing from the rows after it.
-            let independent = dot_jj.simd_gt(c_j.lhs_scale * N::splat(DEPENDENT_ROW_TOLERANCE));
+            // removes nothing from the rows after it. So is a row the bodies' translation locks
+            // leave next to none of what it would have without them.
+            let independent = dot_jj.simd_gt(c_j.lhs_scale * N::splat(DEPENDENT_ROW_TOLERANCE))
+                & dot_jj.simd_gt(unlocked[j] * N::splat(UNLOCKED_SHARE_TOLERANCE));
             let kept = N::one().select(independent, N::zero());
             c_j.lin_jac *= kept;
             c_j.ang_jac1 *= kept;
