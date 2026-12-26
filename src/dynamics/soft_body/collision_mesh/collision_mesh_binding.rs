@@ -65,6 +65,13 @@ fn distance_squared_to_cell(point: Vector, cell: [Vector; DIM + 1]) -> Real {
     }
 }
 
+/// The order cells are tried in to hold a point, each as its squared distance and its index: the
+/// nearest first, and cells at one distance (every cell a shared vertex touches is at zero) by
+/// their index, so the cell a point binds to is the same whatever sort the build uses.
+fn nearest_first(a: &(Real, u32), b: &(Real, u32)) -> core::cmp::Ordering {
+    a.0.total_cmp(&b.0).then(a.1.cmp(&b.1))
+}
+
 /// Binds a mesh to a soft body's cells: for every vertex, the closest cell and the vertex's
 /// barycentric coordinates in it.
 pub(crate) fn bind_to_cells(
@@ -118,7 +125,7 @@ pub(crate) fn bind_to_cells(
                         )
                     })
                     .collect();
-                by_distance.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+                by_distance.sort_unstable_by(nearest_first);
                 by_distance.iter().find_map(|(_, cell)| {
                     let weights = barycentric(*vertex, cell_points(&cells[*cell as usize]))?;
                     Some(SoftMeshCellBinding {
@@ -253,7 +260,7 @@ pub(super) fn closest_cell_binding(
             )
         })
         .collect();
-    by_distance.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+    by_distance.sort_unstable_by(nearest_first);
     by_distance.iter().find_map(|(_, cell)| {
         let weights = barycentric(position, cell_points(&body.cells[*cell as usize]))?;
         Some(SoftMeshCellBinding {
@@ -261,4 +268,38 @@ pub(super) fn closest_cell_binding(
             weights,
         })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dynamics::SoftBodyBuilder;
+
+    /// Of the many cells a point is equally near, it binds to the first, wherever the cells it is
+    /// farther from stand among them.
+    #[test]
+    fn a_point_equally_near_many_cells_binds_to_the_first() {
+        #[cfg(feature = "dim2")]
+        let mut body = SoftBodyBuilder::cuboid(Vector::ZERO, Vector::splat(0.5), 3, 3).build();
+        #[cfg(feature = "dim3")]
+        let mut body = SoftBodyBuilder::cuboid(Vector::ZERO, Vector::splat(0.5), 3, 3, 3).build();
+        let positions: Vec<Vector> = body.particles.iter().map(|p| p.position).collect();
+        let near = body.cells[0];
+        let edge = near.vertices.map(|v| positions[v as usize]);
+        let on_the_edge = (edge[0] + edge[1]) * 0.5;
+        let far = *body
+            .cells
+            .iter()
+            .find(|c| {
+                let corners = c.vertices.map(|v| positions[v as usize]);
+                distance_squared_to_cell(on_the_edge, corners) > 0.01
+            })
+            .unwrap();
+        body.cells = (0..100)
+            .map(|i| if i % 3 == 1 { near } else { far })
+            .collect();
+
+        let bound = closest_cell_binding(&body, on_the_edge, |_| true).unwrap();
+        assert_eq!(bound.cell, 1);
+    }
 }
