@@ -448,6 +448,68 @@ fn a_hinge_chain_held_to_a_plane_falls_to_rest_whatever_way_its_axes_round() {
     );
 }
 
+/// A chain of three links held to a plane, the torso's turning locked and its hinges about Z,
+/// folds onto a floor and sleeps there, whichever order its bodies and hinges are made in and
+/// wherever along X it stands: within 10 s at 30 steps a second in 4 substeps, 60 in 4 and 2 and
+/// 120 in 2. Folded, a link's two hinges stand a centimetre apart along it, so the row holding
+/// its anchors on the plane has a small share of its inverse mass left, and dropping rows below
+/// a share of `4e-3` left 37 of these 96 chains swaying at up to 0.8 rad/s for as long as they ran.
+#[test]
+#[cfg(feature = "dim3")]
+fn a_hinge_chain_held_to_a_plane_sleeps_where_it_folds() {
+    let links = [
+        (1.30, Vector::new(0.15, 0.2, 0.1)),
+        (0.85, Vector::new(0.06, 0.2, 0.06)),
+        (0.40, Vector::new(0.05, 0.2, 0.05)),
+    ];
+    let mut awake = Vec::new();
+    for n in 0..24 {
+        let x = n as Real * 0.37 + (n % 4) as Real * 200.0;
+        let order = [[0, 1, 2], [2, 1, 0], [0, 2, 1], [2, 0, 1]][n % 4];
+        for (rate, substeps) in [(30.0, 4), (60.0, 4), (60.0, 2), (120.0, 2)] {
+            let mut world = PhysicsWorld::new();
+            world.integration_parameters.dt = 1.0 / rate;
+            world.integration_parameters.num_solver_iterations = substeps;
+            world.insert(
+                RigidBodyBuilder::fixed().translation(Vector::new(x, -0.5, 0.0)),
+                ColliderBuilder::cuboid(3.0, 0.5, 3.0),
+            );
+            let mut bodies = [RigidBodyHandle::invalid(); 3];
+            for i in order {
+                let (y, half) = links[i];
+                let mut body = RigidBodyBuilder::dynamic()
+                    .translation(Vector::new(x, y, 0.0))
+                    .enabled_translations(true, true, false);
+                if i == 0 {
+                    body = body.enabled_rotations(false, false, true);
+                }
+                let collider = ColliderBuilder::cuboid(half.x, half.y, half.z).mass(5.0);
+                bodies[i] = world.insert(body, collider).0;
+            }
+            for i in order.into_iter().filter(|i| *i > 0) {
+                let joint = RevoluteJointBuilder::new(Vector::Z)
+                    .local_anchor1(Vector::new(0.0, 0.22, 0.0))
+                    .local_anchor2(Vector::new(0.0, -0.23, 0.0))
+                    .contacts_enabled(false);
+                world.insert_impulse_joint(bodies[i], bodies[i - 1], joint);
+            }
+            for _ in 0..(10.0 * rate) as usize {
+                world.step();
+            }
+            if !bodies.iter().all(|body| world.bodies[*body].is_sleeping()) {
+                awake.push(alloc::format!(
+                    "x {x}, made in the order {order:?}, {rate} Hz x {substeps}"
+                ));
+            }
+        }
+    }
+    assert!(
+        awake.is_empty(),
+        "{} of 96 chains were awake after 10 s: {awake:?}",
+        awake.len()
+    );
+}
+
 /// The chain of [`planar_hinge_chain`] with the torso's turning locked alone, hinged about Z,
 /// free or sprung, falls to rest at 120 steps a second in 1 substep at the origin and 704 to
 /// 720 m out along X: no body climbs above the 1.30 m the torso starts at and every hinge holds
