@@ -1236,11 +1236,12 @@ impl Multibody {
 
     /// Records where each link stands, its centre of mass and its rotation, in `poses` (one
     /// entry per link, in link order, appended): what [`Self::work_since`] reads the work of
-    /// the forces from.
+    /// the forces from. The rotation is the link's own: a substep moves the links, and the
+    /// bodies' poses follow once the step ends.
     pub(crate) fn record_poses(&self, bodies: &RigidBodySet, poses: &mut Vec<(Vector, Rotation)>) {
         poses.extend(self.links.iter().map(|link| {
             let rb = &bodies[link.rigid_body];
-            (rb.mprops.world_com, rb.position().rotation)
+            (rb.mprops.world_com, link.local_to_world.rotation)
         }));
     }
 
@@ -1258,11 +1259,11 @@ impl Multibody {
             work += rb.forces.force.dot(rb.mprops.world_com - *com);
             #[cfg(feature = "dim2")]
             {
-                work += rb.forces.torque * (rb.position().rotation * rotation.inverse()).angle();
+                work += rb.forces.torque * (link.local_to_world.rotation * rotation.inverse()).angle();
             }
             #[cfg(feature = "dim3")]
             {
-                let turn = (rb.position().rotation * rotation.inverse()).to_scaled_axis();
+                let turn = (link.local_to_world.rotation * rotation.inverse()).to_scaled_axis();
                 work += rb.forces.torque.dot(turn);
             }
         }
