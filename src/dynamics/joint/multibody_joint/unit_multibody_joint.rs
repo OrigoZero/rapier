@@ -44,8 +44,9 @@ fn limit_row(
     }
 }
 
-/// Initializes and generate the velocity constraints applicable to the multibody links attached
-/// to this multibody_joint.
+/// Generates the velocity constraint holding the generalized degree of freedom `dof_id` of a link
+/// inside `limits`, `writeback_id` naming the limit its impulse is stored in.
+#[allow(clippy::too_many_arguments)]
 pub fn unit_joint_limit_constraint(
     params: &IntegrationParameters,
     multibody: &Multibody,
@@ -58,6 +59,7 @@ pub fn unit_joint_limit_constraint(
     constraints: &mut [GenericJointConstraint],
     insert_at: &mut usize,
     softness: SpringCoefficients<Real>,
+    writeback_id: WritebackId,
 ) {
     let ndofs = multibody.ndofs();
     let cfm_coeff = softness.cfm_coeff(params.dt);
@@ -96,7 +98,7 @@ pub fn unit_joint_limit_constraint(
         rhs_wo_bias,
         cfm_coeff,
         cfm_gain,
-        writeback_id: WritebackId::Limit(dof_id),
+        writeback_id,
     };
 
     constraints[*insert_at] = constraint;
@@ -164,8 +166,9 @@ pub fn unit_joint_friction_constraint(
     *j_id += 2 * ndofs;
 }
 
-/// Initializes and generate the velocity constraints applicable to the multibody links attached
-/// to this multibody_joint.
+/// Generates the velocity constraint of `motor`, which drives the generalized degree of freedom
+/// `dof_id` of a link, `writeback_id` naming the motor its impulse is stored in.
+#[allow(clippy::too_many_arguments)]
 pub fn unit_joint_motor_constraint(
     params: &IntegrationParameters,
     multibody: &Multibody,
@@ -178,6 +181,7 @@ pub fn unit_joint_motor_constraint(
     jacobians: &mut DVector,
     constraints: &mut [GenericJointConstraint],
     insert_at: &mut usize,
+    writeback_id: WritebackId,
 ) {
     let inv_dt = params.inv_dt();
     let ndofs = multibody.ndofs();
@@ -228,7 +232,7 @@ pub fn unit_joint_motor_constraint(
         inv_lhs: crate::utils::inv(lhs + cfm_gain),
         rhs: rhs_wo_bias,
         rhs_wo_bias,
-        writeback_id: WritebackId::Limit(dof_id),
+        writeback_id,
     };
 
     constraints[*insert_at] = constraint;

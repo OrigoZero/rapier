@@ -175,6 +175,12 @@ impl<N: ScalarType, const LANES: usize> JointConstraint<N, LANES> {
         self.rhs = self.rhs_wo_bias;
     }
 
+    /// The row's inverse mass without its compliance: the velocity a unit of its impulse gives
+    /// along it. Zero on a row orthogonalization emptied.
+    pub fn inv_mass(&self) -> N {
+        crate::utils::simd_inv(self.inv_lhs) - self.cfm_gain
+    }
+
     /// The row's direction along the axes on which the bodies' centres of mass can move: its
     /// components along an axis both bodies' translations are locked on are zero.
     fn movable_dir(&self) -> N::Vector {
@@ -563,7 +569,11 @@ impl JointConstraint<Real, 1> {
         match self.writeback_id {
             WritebackId::Dof(i) => joint.impulses[i] = self.impulse,
             WritebackId::Limit(i) => joint.data.limits[i].impulse = self.impulse,
-            WritebackId::Motor(i) => joint.data.motors[i].impulse = self.impulse,
+            WritebackId::Motor(i) => {
+                let motor = &mut joint.data.motors[i];
+                motor.impulse = self.impulse;
+                motor.inv_mass = self.inv_mass();
+            }
             WritebackId::Friction(_) => {}
         }
     }
@@ -717,6 +727,7 @@ impl JointConstraint<SimdReal, SIMD_WIDTH> {
 
     pub fn writeback_impulses(&self, joints_all: &mut [JointGraphEdge]) {
         let impulses: [_; SIMD_WIDTH] = self.impulse.into();
+        let inv_masses: [_; SIMD_WIDTH] = self.inv_mass().into();
 
         // TODO: should we move the iteration on ii deeper in the nested match?
         for ii in 0..SIMD_WIDTH {
@@ -724,7 +735,11 @@ impl JointConstraint<SimdReal, SIMD_WIDTH> {
             match self.writeback_id {
                 WritebackId::Dof(i) => joint.impulses[i] = impulses[ii],
                 WritebackId::Limit(i) => joint.data.limits[i].impulse = impulses[ii],
-                WritebackId::Motor(i) => joint.data.motors[i].impulse = impulses[ii],
+                WritebackId::Motor(i) => {
+                    let motor = &mut joint.data.motors[i];
+                    motor.impulse = impulses[ii];
+                    motor.inv_mass = inv_masses[ii];
+                }
                 WritebackId::Friction(_) => {}
             }
         }

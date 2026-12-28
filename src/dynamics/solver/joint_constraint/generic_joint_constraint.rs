@@ -436,7 +436,11 @@ impl GenericJointConstraint {
             match self.writeback_id {
                 WritebackId::Dof(i) => joint.impulses[i] = self.impulse,
                 WritebackId::Limit(i) => joint.data.limits[i].impulse = self.impulse,
-                WritebackId::Motor(i) => joint.data.motors[i].impulse = self.impulse,
+                WritebackId::Motor(i) => {
+                    let motor = &mut joint.data.motors[i];
+                    motor.impulse = self.impulse;
+                    motor.inv_mass = self.inv_mass();
+                }
                 // Writeback not supported yet for internal friction.
                 WritebackId::Friction(_) => {}
             }
@@ -445,5 +449,11 @@ impl GenericJointConstraint {
 
     pub fn remove_bias_from_rhs(&mut self) {
         self.rhs = self.rhs_wo_bias;
+    }
+
+    /// The row's inverse mass without its compliance: the velocity a unit of its impulse gives
+    /// along it.
+    pub fn inv_mass(&self) -> Real {
+        crate::utils::inv(self.inv_lhs) - self.cfm_gain
     }
 }
