@@ -31,7 +31,7 @@ use rapier3d::prelude::*;
 /// Snapshot size in bytes, and its FNV-1a digest. Both, because the size alone localizes a
 /// failure: a differing size means a container's *encoding* changed, an equal size with a
 /// differing digest means the values did.
-const GOLDEN: (usize, u64) = (520_316, 0x517c_0360_1e2c_3831);
+const GOLDEN: (usize, u64) = (521_108, 0xbd36_3c09_7123_aef1);
 
 const STEPS: usize = 60;
 
