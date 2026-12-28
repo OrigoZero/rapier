@@ -220,7 +220,7 @@ impl GenericJointConstraint {
 
         let (motors, holds) = out[..len].split_at_mut(start);
         JointConstraintHelper::finalize_generic_constraints(jacobians, holds);
-        JointConstraintHelper::finalize_generic_motors(jacobians, motors, holds);
+        JointConstraintHelper::finalize_generic_motors(params, jacobians, motors, holds);
         len
     }
 
