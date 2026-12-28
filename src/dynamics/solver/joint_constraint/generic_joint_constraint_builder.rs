@@ -2,6 +2,9 @@ use simba::simd::SimdComplexField as _;
 
 use crate::dynamics::solver::MotorParameters;
 use crate::dynamics::solver::joint_constraint::generic_joint_constraint::GenericJointConstraint;
+use crate::dynamics::solver::joint_constraint::joint_constraint_helper::{
+    DEPENDENT_ROW_TOLERANCE, lhs_scale,
+};
 use crate::dynamics::solver::joint_constraint::joint_velocity_constraint::WritebackId;
 use crate::dynamics::solver::joint_constraint::{
     AngularLimitParams, JointConstraintHelper, JointSolverBody,
@@ -443,6 +446,8 @@ impl JointConstraintHelper<Real> {
         ang_jac1: AngVector,
         ang_jac2: AngVector,
     ) -> GenericJointConstraint {
+        let lhs_scale = lhs_scale(lin_jac, ang_jac1, ang_jac2, body1, body2);
+
         // When both attachment points are links of the same multibody (e.g. a
         // loop closure), the two jacobian blocks act on the same generalized
         // velocities and must be combined into a single relative jacobian
@@ -473,6 +478,7 @@ impl JointConstraintHelper<Real> {
                 impulse: 0.0,
                 impulse_bounds: [-Real::MAX, Real::MAX],
                 inv_lhs: 0.0,
+                lhs_scale,
                 rhs: 0.0,
                 rhs_wo_bias: 0.0,
                 cfm_coeff: 0.0,
@@ -522,6 +528,7 @@ impl JointConstraintHelper<Real> {
             impulse: 0.0,
             impulse_bounds: [-Real::MAX, Real::MAX],
             inv_lhs: 0.0,
+            lhs_scale,
             rhs: rhs_wo_bias,
             rhs_wo_bias,
             cfm_coeff: 0.0,
@@ -840,6 +847,11 @@ impl JointConstraintHelper<Real> {
         constraint
     }
 
+    /// Sets each row's inverse mass. A row the links cannot move along is emptied, as
+    /// [`JointConstraintHelper::finalize_constraints`] empties one between two bodies: every hinge
+    /// of a planar linkage locks the way out of its plane, which no link of it moves, and the
+    /// rounding left of such a row points any way, so the joint that closes the linkage held it
+    /// still.
     pub fn finalize_generic_constraints(
         jacobians: &mut DVector,
         constraints: &mut [GenericJointConstraint],
@@ -864,7 +876,14 @@ impl JointConstraintHelper<Real> {
             let w_jac_j1 = jacobians.rows(c_j.j_id1 + ndofs1, ndofs1);
             let w_jac_j2 = jacobians.rows(c_j.j_id2 + ndofs2, ndofs2);
 
-            let dot_jj = jac_j1.dot(&w_jac_j1) + jac_j2.dot(&w_jac_j2);
+            let mut dot_jj = jac_j1.dot(&w_jac_j1) + jac_j2.dot(&w_jac_j2);
+            if dot_jj <= DEPENDENT_ROW_TOLERANCE * c_j.lhs_scale {
+                jacobians
+                    .rows_mut(c_j.j_id1, 2 * (ndofs1 + ndofs2))
+                    .fill(0.0);
+                (c_j.rhs_wo_bias, c_j.rhs) = (0.0, 0.0);
+                dot_jj = 0.0;
+            }
             let cfm_gain = dot_jj * c_j.cfm_coeff + c_j.cfm_gain;
             let inv_dot_jj = crate::utils::simd_inv(dot_jj);
             c_j.inv_lhs = crate::utils::simd_inv(dot_jj + cfm_gain); // Don’t forget to update the inv_lhs.

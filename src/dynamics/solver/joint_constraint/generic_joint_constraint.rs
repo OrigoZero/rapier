@@ -27,6 +27,9 @@ pub struct GenericJointConstraint {
     pub impulse: Real,
     pub impulse_bounds: [Real; 2],
     pub inv_lhs: Real,
+    /// The most inverse mass the row could have were both ends free bodies: zero on a row no
+    /// motor is measured against.
+    pub lhs_scale: Real,
     pub rhs: Real,
     pub rhs_wo_bias: Real,
     pub cfm_coeff: Real,
@@ -62,6 +65,7 @@ impl GenericJointConstraint {
             impulse: 0.0,
             impulse_bounds: [-Real::MAX, Real::MAX],
             inv_lhs: Real::MAX,
+            lhs_scale: 0.0,
             rhs: Real::MAX,
             rhs_wo_bias: Real::MAX,
             cfm_coeff: Real::MAX,

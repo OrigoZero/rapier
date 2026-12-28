@@ -2169,6 +2169,7 @@ impl Multibody {
                 impulse: 0.0,
                 impulse_bounds: [-Real::MAX, Real::MAX],
                 inv_lhs: crate::utils::inv(lhs),
+                lhs_scale: 0.0,
                 rhs: drift * erp_inv_dt,
                 rhs_wo_bias: 0.0,
                 cfm_coeff: 0.0,
