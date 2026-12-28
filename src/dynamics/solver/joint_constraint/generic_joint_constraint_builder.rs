@@ -899,4 +899,89 @@ impl JointConstraintHelper<Real> {
             }
         }
     }
+
+    /// Finalizes a joint's motor rows against `holds`, the rows of the same joint that hold its
+    /// ends together, finalized before: each motor row is freed of the motion the unbounded ones
+    /// among them take, so what is left of it is the motion the joint leaves its axis, as
+    /// [`JointConstraintHelper::finalize_motors`] leaves it between two free bodies.
+    ///
+    /// The holds are not orthogonal to one another here, so what each takes of a motor's motion
+    /// is the solution of the holds' own system, factored once; a hold the ones before it leave
+    /// nothing of takes none.
+    pub fn finalize_generic_motors(
+        jacobians: &mut DVector,
+        motors: &mut [GenericJointConstraint],
+        holds: &[GenericJointConstraint],
+    ) {
+        if motors.is_empty() {
+            return;
+        }
+
+        /// The share of a hold's own row under which what the holds before it leave of it is
+        /// rounding.
+        const DEPENDENT: Real = 1.0e-4;
+        let (ndofs1, ndofs2) = (motors[0].ndofs1, motors[0].ndofs2);
+        let dot = |jacobians: &DVector, a: &GenericJointConstraint, b: &GenericJointConstraint| {
+            let row = |id, ndofs| jacobians.rows(id, ndofs);
+            row(a.j_id1, ndofs1).dot(&row(b.j_id1 + ndofs1, ndofs1))
+                + row(a.j_id2, ndofs2).dot(&row(b.j_id2 + ndofs2, ndofs2))
+        };
+
+        // The unbounded holds, and the factors `L` and `1 / D` of their system `L D Lᵀ`.
+        let mut rows = [0; SPATIAL_DIM];
+        let mut len = 0;
+        for (i, hold) in holds.iter().enumerate() {
+            if hold.impulse_bounds == [-Real::MAX, Real::MAX] && len < SPATIAL_DIM {
+                rows[len] = i;
+                len += 1;
+            }
+        }
+        let rows = &rows[..len];
+        let mut lower = [[0.0 as Real; SPATIAL_DIM]; SPATIAL_DIM];
+        let mut diagonal = [0.0 as Real; SPATIAL_DIM];
+        let mut inv_diagonal = [0.0 as Real; SPATIAL_DIM];
+        for j in 0..len {
+            let own = dot(jacobians, &holds[rows[j]], &holds[rows[j]]);
+            let taken: Real = (0..j).map(|k| lower[j][k] * lower[j][k] * diagonal[k]).sum();
+            let left = own - taken;
+            if left <= DEPENDENT * own {
+                continue;
+            }
+            diagonal[j] = left;
+            inv_diagonal[j] = 1.0 / left;
+            for i in (j + 1)..len {
+                let shared = dot(jacobians, &holds[rows[i]], &holds[rows[j]]);
+                let taken: Real = (0..j)
+                    .map(|k| lower[i][k] * lower[j][k] * diagonal[k])
+                    .sum();
+                lower[i][j] = (shared - taken) * inv_diagonal[j];
+            }
+        }
+
+        for motor in &mut *motors {
+            let mut taken = [0.0 as Real; SPATIAL_DIM];
+            for i in 0..len {
+                let shared = dot(jacobians, motor, &holds[rows[i]]);
+                taken[i] = shared - (0..i).map(|k| lower[i][k] * taken[k]).sum::<Real>();
+            }
+            for i in 0..len {
+                taken[i] *= inv_diagonal[i];
+            }
+            for i in (0..len).rev() {
+                taken[i] -= ((i + 1)..len).map(|k| lower[k][i] * taken[k]).sum::<Real>();
+            }
+            for (i, coeff) in rows.iter().zip(taken) {
+                let hold = &holds[*i];
+                let (mut of_motor, of_hold) = jacobians.rows_range_pair_mut(
+                    motor.j_id1..motor.j_id1 + 2 * (ndofs1 + ndofs2),
+                    hold.j_id1..hold.j_id1 + 2 * (ndofs1 + ndofs2),
+                );
+                of_motor.axpy(-coeff, &of_hold, 1.0);
+                motor.rhs_wo_bias -= hold.rhs_wo_bias * coeff;
+                motor.rhs -= hold.rhs * coeff;
+            }
+        }
+
+        Self::finalize_generic_constraints(jacobians, motors);
+    }
 }

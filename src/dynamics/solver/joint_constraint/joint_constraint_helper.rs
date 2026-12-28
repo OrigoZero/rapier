@@ -913,6 +913,54 @@ impl<N: ScalarType> JointConstraintHelper<N> {
         Some(masses)
     }
 
+    /// Finalizes a joint's motor rows against `holds`, the rows of the same joint that hold its
+    /// bodies together, finalized before: each motor row is freed of the motion the unbounded
+    /// ones among them take, then the motor rows are finalized among themselves.
+    ///
+    /// What is left of a motor row is the motion the joint leaves its axis: a hinge's motor
+    /// turns its body about the hinge, wherever along the body the hinge sits, and its inverse
+    /// mass is that motion's, `1 / (I + m r^2)` for a body whose centre of mass stands `r` from
+    /// a hinge on a fixed one. A motor's stiffness and damping per unit of acceleration are
+    /// scaled by that inverse mass, so scaled by the body's own turning about its centre they
+    /// were `(I + m r^2) / I` times too soft, and a gate hinged at its edge swung past its
+    /// target and rang about it. A motor holding a velocity reached it over as many sweeps as
+    /// that ratio, each lock row taking back most of the turn the motor had just given; freed
+    /// of them it reaches it in one.
+    ///
+    /// The row's impulse stays the motor's own force along its axis: freeing the row of a lock
+    /// gives the lock's share of the push to the lock.
+    pub fn finalize_motors<const LANES: usize>(
+        motors: &mut [JointConstraint<N, LANES>],
+        holds: &[JointConstraint<N, LANES>],
+    ) {
+        if motors.is_empty() {
+            return;
+        }
+
+        let unbounded = [-N::splat(Real::MAX), N::splat(Real::MAX)];
+        for hold in holds.iter().filter(|hold| hold.impulse_bounds == unbounded) {
+            // Its inverse mass, read off `inv_lhs`, which is zero on an emptied row.
+            let inv_dot = hold.inv_lhs * (N::one() + hold.cfm_coeff);
+            let im_lin_jac = (hold.im1 + hold.im2).component_mul(&hold.lin_jac);
+            for motor in &mut *motors {
+                let dot = motor.lin_jac.gdot(im_lin_jac)
+                    + motor.ang_jac1.gdot(hold.ii_ang_jac1)
+                    + motor.ang_jac2.gdot(hold.ii_ang_jac2);
+                let coeff = dot * inv_dot;
+
+                motor.lin_jac -= hold.lin_jac * coeff;
+                motor.ang_jac1 -= hold.ang_jac1 * coeff;
+                motor.ang_jac2 -= hold.ang_jac2 * coeff;
+                motor.ii_ang_jac1 -= hold.ii_ang_jac1 * coeff;
+                motor.ii_ang_jac2 -= hold.ii_ang_jac2 * coeff;
+                motor.rhs_wo_bias -= hold.rhs_wo_bias * coeff;
+                motor.rhs -= hold.rhs * coeff;
+            }
+        }
+
+        Self::finalize_constraints(motors);
+    }
+
     /// Orthogonalize the constraints and set their inv_lhs field.
     pub fn finalize_constraints<const LANES: usize>(constraints: &mut [JointConstraint<N, LANES>]) {
         let len = constraints.len();

@@ -343,7 +343,6 @@ impl JointConstraint<Real, 1> {
             locked_axes,
         );
 
-        let start = len;
         // An angular motor drives its own axis whether or not that axis is
         // coupled: coupling two angles shares their limit (a swing cone), and
         // each angle's motor still measures and drives that angle alone.
@@ -405,8 +404,8 @@ impl JointConstraint<Real, 1> {
             len += 1;
         }
 
-        JointConstraintHelper::finalize_constraints(&mut out[start..len]);
-
+        // The rows holding the bodies together follow the motors': a motor is measured against
+        // them once they are orthogonalized.
         let start = len;
         for i in DIM..SPATIAL_DIM {
             if locked_axes & (1 << i) != 0 {
@@ -514,7 +513,9 @@ impl JointConstraint<Real, 1> {
                 .bound_limit_force(joint.limits[first_coupled_lin_axis_id].max_force, params.dt);
             len += 1;
         }
-        JointConstraintHelper::finalize_constraints(&mut out[start..len]);
+        let (motors, holds) = out[..len].split_at_mut(start);
+        JointConstraintHelper::finalize_constraints(holds);
+        JointConstraintHelper::finalize_motors(motors, holds);
 
         len
     }
@@ -601,8 +602,8 @@ impl JointConstraint<SimdReal, SIMD_WIDTH> {
 
         let mut len = 0;
 
-        // Motor rows come first and are orthogonalized in their own group,
-        // exactly like the scalar row emission.
+        // Motor rows come first, and are finalized after the rows that hold the
+        // bodies together, exactly like the scalar row emission.
         if let Some(motor_params) = ang_motor {
             out[len] = builder.motor_angular(
                 joint_id,
@@ -613,7 +614,6 @@ impl JointConstraint<SimdReal, SIMD_WIDTH> {
                 WritebackId::Motor(DIM),
             );
             len += 1;
-            JointConstraintHelper::finalize_constraints(&mut out[..len]);
         }
         let group_start = len;
 
@@ -682,7 +682,9 @@ impl JointConstraint<SimdReal, SIMD_WIDTH> {
             }
         }
 
-        JointConstraintHelper::finalize_constraints(&mut out[group_start..len]);
+        let (motors, holds) = out[..len].split_at_mut(group_start);
+        JointConstraintHelper::finalize_constraints(holds);
+        JointConstraintHelper::finalize_motors(motors, holds);
         len
     }
 
