@@ -97,7 +97,6 @@ impl GenericJointConstraint {
             locked_axes,
         );
 
-        let start = len;
         for i in DIM..SPATIAL_DIM {
             if motor_axes & (1 << i) != 0 {
                 out[len] = builder.motor_angular_generic(
@@ -133,8 +132,9 @@ impl GenericJointConstraint {
                 len += 1;
             }
         }
-        JointConstraintHelper::finalize_generic_constraints(jacobians, &mut out[start..len]);
 
+        // The rows holding the bodies together follow the motors': a motor is measured against
+        // them once they are finalized.
         let start = len;
         for i in DIM..SPATIAL_DIM {
             if locked_axes & (1 << i) != 0 {
@@ -214,7 +214,9 @@ impl GenericJointConstraint {
             }
         }
 
-        JointConstraintHelper::finalize_generic_constraints(jacobians, &mut out[start..len]);
+        let (motors, holds) = out[..len].split_at_mut(start);
+        JointConstraintHelper::finalize_generic_constraints(jacobians, holds);
+        JointConstraintHelper::finalize_generic_motors(jacobians, motors, holds);
         len
     }
 
