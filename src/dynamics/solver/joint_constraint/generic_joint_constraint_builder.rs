@@ -932,7 +932,15 @@ impl JointConstraintHelper<Real> {
     /// The holds are not orthogonal to one another here, so what each takes of a motor's motion
     /// is the solution of the holds' own system, factored once; a hold the ones before it leave
     /// nothing of takes none.
+    ///
+    /// A joint that closes a loop of links may leave its axis nothing: the last hinge of a triangle
+    /// of bars turns only as rounding lets it. A motor there is emptied, since the impulse that
+    /// brings a speed out of that rounding throws every link of the loop. Near the end of a
+    /// linkage's reach a slow motor turns its other links faster without bound, and the rows hold
+    /// for the pose they were built at, so a motor geared up that far carries no link further than
+    /// they hold for in one substep.
     pub fn finalize_generic_motors(
+        params: &IntegrationParameters,
         jacobians: &mut DVector,
         motors: &mut [GenericJointConstraint],
         holds: &[GenericJointConstraint],
@@ -944,6 +952,15 @@ impl JointConstraintHelper<Real> {
         /// The share of a hold's own row under which what the holds before it leave of it is
         /// rounding.
         const DEPENDENT: Real = 1.0e-4;
+        /// The share of a motor's own row under which what the holds leave of it is rounding: that
+        /// of a body turned about a hinge a thousand times its radius of gyration away.
+        const HELD_STILL: Real = 1.0e-6;
+        /// The share of a motor's own row under which the holds gear its axis up: ten turns of
+        /// another link for one of its own.
+        const GEARED_UP: Real = 1.0e-2;
+        /// The most a geared up motor changes a link's coordinate by in one substep, in metres or
+        /// radians.
+        const REACH: Real = 0.03;
         let (ndofs1, ndofs2) = (motors[0].ndofs1, motors[0].ndofs2);
         let dot = |jacobians: &DVector, a: &GenericJointConstraint, b: &GenericJointConstraint| {
             let row = |id, ndofs| jacobians.rows(id, ndofs);
@@ -983,6 +1000,7 @@ impl JointConstraintHelper<Real> {
         }
 
         for motor in &mut *motors {
+            let own = dot(jacobians, motor, motor);
             let mut taken = [0.0 as Real; SPATIAL_DIM];
             for i in 0..len {
                 let shared = dot(jacobians, motor, &holds[rows[i]]);
@@ -1003,6 +1021,19 @@ impl JointConstraintHelper<Real> {
                 of_motor.axpy(-coeff, &of_hold, 1.0);
                 motor.rhs_wo_bias -= hold.rhs_wo_bias * coeff;
                 motor.rhs -= hold.rhs * coeff;
+            }
+            let left = dot(jacobians, motor, motor);
+            if left <= HELD_STILL * own {
+                jacobians
+                    .rows_mut(motor.j_id1, 2 * (ndofs1 + ndofs2))
+                    .fill(0.0);
+                (motor.rhs_wo_bias, motor.rhs) = (0.0, 0.0);
+            } else if left <= GEARED_UP * own {
+                let moved = |id, ndofs| jacobians.rows(id + ndofs, ndofs).amax();
+                let most = moved(motor.j_id1, ndofs1).max(moved(motor.j_id2, ndofs2));
+                let push = REACH * params.inv_dt() * crate::utils::inv(most);
+                let [least, greatest] = motor.impulse_bounds;
+                motor.impulse_bounds = [least.max(-push), greatest.min(push)];
             }
         }
 
