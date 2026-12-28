@@ -82,7 +82,7 @@ impl AngularLimitParams<Real> {
 /// an impulse large enough to throw the bodies. `1e-10` of the scale is a jacobian within ~1e-5
 /// rad of that subspace, far above the rounding a pose carries and far below any direction the
 /// bodies are built to move along.
-const DEPENDENT_ROW_TOLERANCE: Real = 1.0e-10;
+pub(crate) const DEPENDENT_ROW_TOLERANCE: Real = 1.0e-10;
 
 /// The share of the inverse mass a row would have left were its bodies free to translate along
 /// every axis, below which what their translation locks leave it is the rounding of the terms it
@@ -101,24 +101,36 @@ const UNLOCKED_SHARE_TOLERANCE: Real = 1.0e-6;
 #[cfg(feature = "dim3")]
 const ANGLE_GRADIENT_MIN_PLANE: Real = 7.6e-5;
 
+/// A row's inverse-mass scale: its jacobian against the traces of the bodies' effective
+/// (lock-projected) inverse masses and inertias. It bounds the inverse mass the row can have
+/// between the two bodies free, and so also between them as links of a multibody.
+pub(crate) fn lhs_scale<N: ScalarType, const LANES: usize>(
+    lin_jac: N::Vector,
+    ang_jac1: N::AngVector,
+    ang_jac2: N::AngVector,
+    body1: &JointSolverBody<N, LANES>,
+    body2: &JointSolverBody<N, LANES>,
+) -> N {
+    let imsum = body1.im + body2.im;
+    let mut im_trace = N::zero();
+    for i in 0..DIM {
+        im_trace += imsum[i];
+    }
+    lin_jac.gdot(lin_jac) * im_trace
+        + ang_jac1.gdot(ang_jac1) * body1.ii.trace()
+        + ang_jac2.gdot(ang_jac2) * body2.ii.trace()
+}
+
 impl<N: ScalarType, const LANES: usize> JointConstraint<N, LANES> {
-    /// Records this row's inverse-mass scale: its jacobian against the traces of the bodies'
-    /// effective (lock-projected) inverse masses and inertias. It bounds the inverse mass the row
-    /// can have, and [`JointConstraintHelper::finalize_constraints`] measures what
-    /// orthogonalization leaves of the row's inverse mass against it.
+    /// Records this row's inverse-mass scale ([`lhs_scale`]), which
+    /// [`JointConstraintHelper::finalize_constraints`] measures what orthogonalization leaves of
+    /// the row's inverse mass against.
     pub fn with_lhs_scale(
         mut self,
         body1: &JointSolverBody<N, LANES>,
         body2: &JointSolverBody<N, LANES>,
     ) -> Self {
-        let imsum = body1.im + body2.im;
-        let mut im_trace = N::zero();
-        for i in 0..DIM {
-            im_trace += imsum[i];
-        }
-        self.lhs_scale = self.lin_jac.gdot(self.lin_jac) * im_trace
-            + self.ang_jac1.gdot(self.ang_jac1) * body1.ii.trace()
-            + self.ang_jac2.gdot(self.ang_jac2) * body2.ii.trace();
+        self.lhs_scale = lhs_scale(self.lin_jac, self.ang_jac1, self.ang_jac2, body1, body2);
         self
     }
 }
