@@ -222,6 +222,15 @@ pub struct JointMotor {
     pub max_force: Real,
     /// Internal: current impulse being applied.
     pub impulse: Real,
+    /// The inverse of the mass (kg) or inertia (kg m^2) the motor moves, as the last step
+    /// measured it: the acceleration a unit of its force gives the axis, with the joint's locked
+    /// axes held. Zero until a step solved the motor.
+    #[cfg_attr(feature = "serde-serialize", serde(default))]
+    pub inv_mass: Real,
+    /// Two numbers of whoever drives the motor step by step, kept with it: the solver reads and
+    /// writes neither.
+    #[cfg_attr(feature = "serde-serialize", serde(default))]
+    pub user_data: [Real; 2],
     /// Force-based or acceleration-based motor model.
     pub model: MotorModel,
 }
@@ -235,6 +244,8 @@ impl Default for JointMotor {
             damping: 0.0,
             max_force: Real::MAX,
             impulse: 0.0,
+            inv_mass: 0.0,
+            user_data: [0.0; 2],
             model: MotorModel::AccelerationBased,
         }
     }

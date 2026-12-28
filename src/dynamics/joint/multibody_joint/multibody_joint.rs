@@ -1,4 +1,4 @@
-use crate::dynamics::solver::GenericJointConstraint;
+use crate::dynamics::solver::{GenericJointConstraint, WritebackId};
 use crate::dynamics::{
     FixedJointBuilder, GenericJoint, IntegrationParameters, Multibody, MultibodyLink,
     RigidBodyVelocity, joint,
@@ -450,6 +450,7 @@ impl MultibodyJoint {
                         jacobians,
                         constraints,
                         &mut num_constraints,
+                        WritebackId::Motor(i),
                     );
                 }
 
@@ -466,6 +467,7 @@ impl MultibodyJoint {
                         constraints,
                         &mut num_constraints,
                         self.data.softness,
+                        WritebackId::Limit(i),
                     );
                 }
                 // Dry joint friction (MuJoCo `frictionloss`), keyed per-DoF on
@@ -534,6 +536,7 @@ impl MultibodyJoint {
                         constraints,
                         &mut num_constraints,
                         self.data.softness,
+                        WritebackId::Limit(i),
                     );
                     Some(limits)
                 } else {
@@ -553,6 +556,7 @@ impl MultibodyJoint {
                         jacobians,
                         constraints,
                         &mut num_constraints,
+                        WritebackId::Motor(i),
                     );
                 }
 
@@ -602,7 +606,6 @@ impl MultibodyJoint {
         constraints: &mut [GenericJointConstraint],
         num_constraints: &mut usize,
     ) {
-        use crate::dynamics::solver::WritebackId;
 
         let limit_bits = self.data.limit_axes.bits();
         let motor_bits = self.data.motor_axes.bits();
@@ -655,6 +658,7 @@ impl MultibodyJoint {
                     jacobians,
                     constraints,
                     num_constraints,
+                    WritebackId::Motor(i),
                 );
             }
 
