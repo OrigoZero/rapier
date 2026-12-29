@@ -159,6 +159,22 @@ impl NarrowPhase {
             .map(|c| c.2)
     }
 
+    /// Clears the impulses every contact of `collider` ended the last step with, and the ones it
+    /// would open the next step's solve with.
+    pub(crate) fn clear_contact_impulses_of(&mut self, collider: ColliderHandle) {
+        let Some(id) = self.graph_indices.get(collider.0) else {
+            return;
+        };
+        for (_, _, _, pair) in self
+            .contact_graph
+            .interactions_with_mut(id.contact_graph_index)
+        {
+            if let Some(rigid) = pair.rigid_mut() {
+                rigid.clear_impulses();
+            }
+        }
+    }
+
     /// The intersection pair involving two specific colliders.
     ///
     /// It is strongly recommended to use the [`NarrowPhase::intersection_pair`] method instead. This

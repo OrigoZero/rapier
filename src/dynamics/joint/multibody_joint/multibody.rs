@@ -217,7 +217,7 @@ pub struct Multibody {
     /*
      * Workspaces.
      */
-    workspace: MultibodyWorkspace,
+    pub(super) workspace: MultibodyWorkspace,
     coriolis_v: Vec<OMatrix<Real, Dim, Dyn>>,
     coriolis_w: Vec<OMatrix<Real, AngDim, Dyn>>,
     i_coriolis_dt: Jacobian<Real>,

@@ -27,6 +27,8 @@ mod multibody_joint_set;
 #[cfg(feature = "alloc")]
 mod multibody_link;
 #[cfg(feature = "alloc")]
+mod multibody_put_back;
+#[cfg(feature = "alloc")]
 mod multibody_workspace;
 
 #[cfg(feature = "alloc")]
@@ -36,5 +38,7 @@ mod multibody_joint;
 #[cfg(feature = "alloc")]
 mod unit_multibody_joint;
 
+#[cfg(all(test, feature = "alloc"))]
+mod multibody_put_back_tests;
 #[cfg(all(test, feature = "alloc"))]
 mod multibody_regression_tests;

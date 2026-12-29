@@ -512,6 +512,7 @@ impl GenericContactConstraintBuilder {
                 normal_part.rhs = new_rhs;
                 // Bank the previous substep's impulse before the warm-start scaling (see the
                 // coulomb-friction `update`).
+                normal_part.impulse = utils::finite_or_zero(normal_part.impulse);
                 normal_part.impulse_accumulator += normal_part.impulse;
                 normal_part.impulse *= params.warmstart_coefficient * self.carried;
             }
@@ -528,6 +529,7 @@ impl GenericContactConstraintBuilder {
 
             // Tangent part.
             {
+                tangent_part.impulse = tangent_part.impulse.map(utils::finite_or_zero);
                 tangent_part.impulse_accumulator += tangent_part.impulse;
                 tangent_part.impulse *= params.warmstart_coefficient * self.carried * kept;
 
@@ -1111,12 +1113,17 @@ impl GenericContactConstraint {
         for k in 0..self.num_contacts as usize {
             let contact_id = self.manifold_contact_id[k];
             let active_contact = &mut manifold.points[contact_id as usize];
+            // A point whose solve met a value that is not finite keeps none of its impulses.
+            let normal_impulse = self.normal_part[k].impulse;
+            let normal_total = self.normal_part[k].total_impulse();
+            let tangent_impulse = self.tangent_part[k].impulse;
+            let tangent_total = self.tangent_part[k].total_impulse();
             // The stored impulses are serialized state: canonicalize signed zeros (see
             // `utils::canonicalize_zero`) so snapshots stay cross-platform deterministic.
             active_contact.data.warmstart_impulse =
-                utils::canonicalize_zero(self.normal_part[k].impulse);
+                utils::canonicalize_zero(utils::finite_or_zero(normal_impulse));
             active_contact.data.warmstart_tangent_impulse =
-                utils::canonicalize_zero(self.tangent_part[k].impulse);
+                utils::canonicalize_zero(tangent_impulse.map(utils::finite_or_zero));
             #[cfg(feature = "dim3")]
             {
                 let imp = active_contact.data.warmstart_tangent_impulse;
@@ -1124,9 +1131,9 @@ impl GenericContactConstraint {
                     utils::canonicalize_zero(self.tangent1 * imp.x + tangent2 * imp.y);
             }
             active_contact.data.impulse =
-                utils::canonicalize_zero(self.normal_part[k].total_impulse());
+                utils::canonicalize_zero(utils::finite_or_zero(normal_total));
             active_contact.data.tangent_impulse =
-                utils::canonicalize_zero(self.tangent_part[k].total_impulse());
+                utils::canonicalize_zero(tangent_total.map(utils::finite_or_zero));
             // The step's friction impulse in world space, in the basis it was solved in.
             let total = active_contact.data.tangent_impulse;
             #[cfg(feature = "dim3")]

@@ -101,6 +101,26 @@ where
     }
 }
 
+/// `x` held between `least` and `most`, as `Real::clamp` holds it, for bounds computed from the
+/// state of the simulation: where a bound is NaN, or the two are the wrong way round, `clamp`
+/// panics and this answers `x` held to what the bounds that compare ask.
+// Unused in no-alloc builds: the multibody rows, its only callers, need alloc.
+#[allow(dead_code)]
+#[inline(always)]
+pub(crate) fn hold_within(x: Real, least: Real, most: Real) -> Real {
+    let x = if x < least { least } else { x };
+    if x > most { most } else { x }
+}
+
+/// `x`, or zero where it is not finite: an impulse a solve left non-finite is not carried into
+/// the next one.
+// Unused in no-alloc builds: the contact solver, its only caller, needs alloc.
+#[allow(dead_code)]
+#[inline(always)]
+pub(crate) fn finite_or_zero(x: Real) -> Real {
+    if x.is_finite() { x } else { 0.0 }
+}
+
 /// Convert glam Vector to nalgebra `SimdVector<Real>`
 #[cfg(not(target_arch = "spirv"))]
 #[inline]

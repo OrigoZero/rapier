@@ -208,7 +208,8 @@ pub fn unit_joint_motor_constraint(
 
     let mut target_vel = motor_params.target_vel;
     if let Some(limits) = limits {
-        target_vel = target_vel.clamp(
+        target_vel = crate::utils::hold_within(
+            target_vel,
             (limits[0] - curr_pos) * inv_dt,
             (limits[1] - curr_pos) * inv_dt,
         );

@@ -105,6 +105,11 @@ impl MultibodyJoint {
         DIM - (locked_bits & ((1 << DIM) - 1)).count_ones() as usize
     }
 
+    /// Whether the joint's coordinates and rotation are all finite.
+    pub(crate) fn is_finite(&self) -> bool {
+        self.joint_rot.is_finite() && (0..SPATIAL_DIM).all(|i| self.coords[i].is_finite())
+    }
+
     /// Generalized coordinates for this joint.
     pub fn coords(&self) -> SpatialVector {
         self.coords
