@@ -1048,6 +1048,59 @@ impl GenericContactConstraint {
         }
     }
 
+    /// Holds each point's friction impulse to the cone of its normal impulse
+    /// ([`Self::generic_hold_tangents_in_cone`]). Answers whether one was past it.
+    pub fn hold_friction_in_cone(
+        &mut self,
+        jacobians: &DVector,
+        bodies: &mut SolverBodies,
+        generic_solver_vels: &mut DVector,
+    ) -> bool {
+        let mut solver_vel1 = if self.solver_vel1 == u32::MAX {
+            GenericRhs::Fixed
+        } else if self.generic_constraint_mask & 0b01 == 0 {
+            GenericRhs::SolverVel(bodies.vels[self.solver_vel1 as usize])
+        } else {
+            GenericRhs::GenericId(self.solver_vel1)
+        };
+
+        let mut solver_vel2 = if self.solver_vel2 == u32::MAX {
+            GenericRhs::Fixed
+        } else if self.generic_constraint_mask & 0b10 == 0 {
+            GenericRhs::SolverVel(bodies.vels[self.solver_vel2 as usize])
+        } else {
+            GenericRhs::GenericId(self.solver_vel2)
+        };
+
+        let held = Self::generic_hold_tangents_in_cone(
+            &self.normal_part[..self.num_contacts as usize],
+            &mut self.tangent_part[..self.num_contacts as usize],
+            jacobians,
+            self.dir1,
+            #[cfg(feature = "dim3")]
+            self.tangent1,
+            self.im1,
+            self.im2,
+            self.limit,
+            self.ndofs1,
+            self.ndofs2,
+            self.j_id,
+            &mut solver_vel1,
+            &mut solver_vel2,
+            generic_solver_vels,
+        );
+
+        if let GenericRhs::SolverVel(solver_vel1) = solver_vel1 {
+            bodies.vels[self.solver_vel1 as usize] = solver_vel1;
+        }
+
+        if let GenericRhs::SolverVel(solver_vel2) = solver_vel2 {
+            bodies.vels[self.solver_vel2 as usize] = solver_vel2;
+        }
+
+        held
+    }
+
     pub fn writeback_impulses(&self, manifolds_all: &ManifoldStore) {
         // SAFETY: each generic constraint owns its manifold exclusively during
         //         writeback (generic constraints are solved/written serially).
