@@ -1283,13 +1283,19 @@ pub(super) unsafe fn run_worker(ctx: &SharedCtx, worker_id: usize) {
                 let solver_vels = vs
                     .generic_solver_vels
                     .rows(multibody.solver_id as usize, multibody.ndofs());
+                let stands =
+                    !multibody.was_put_back() && solver_vels.iter().all(|v| v.is_finite());
                 multibody.velocities.copy_from(&solver_vels);
                 // The links' bodies end the step at the velocity the step ended at, at the
                 // poses it left them in, so a velocity read between steps is the one the next
                 // step starts from.
                 let bodies = unsafe { &mut *ctx.bodies };
-                multibody.update_rigid_bodies_internal(bodies, true, true, false);
-                multibody.update_velocities(bodies);
+                if stands {
+                    multibody.update_rigid_bodies_internal(bodies, true, true, false);
+                    multibody.update_velocities(bodies);
+                } else {
+                    multibody.put_back(bodies);
+                }
             }
         }
         // No sync after the multibody-velocity writeback: nothing follows, and

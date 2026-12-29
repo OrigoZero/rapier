@@ -368,8 +368,8 @@ impl JointGenericInternalConstraintBuilder {
                 WritebackId::Motor(i) => link.joint().data.motors[i].impulse,
                 WritebackId::Dof(_) | WritebackId::Friction(_) => continue,
             };
-            c.impulse =
-                held.clamp(c.impulse_bounds[0], c.impulse_bounds[1]) * params.warmstart_coefficient;
+            let [least, most] = c.impulse_bounds;
+            c.impulse = utils::hold_within(held, least, most) * params.warmstart_coefficient;
         }
         // DoF couplings owned by this link follow its own constraints, both in
         // the jacobian buffer (each constraint reserves `2·ndofs`) and in the

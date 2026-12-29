@@ -238,6 +238,17 @@ impl VelocitySolver {
                 .generic_solver_vels
                 .rows(multibody.solver_id as usize, multibody.ndofs());
             multibody.velocities.copy_from(&solver_vels);
+            if multibody.was_put_back() || !multibody.is_finite() {
+                Self::put_multibody_back(
+                    multibody,
+                    params,
+                    bodies,
+                    &mut self.generic_solver_vels,
+                    &mut self.generic_solver_vels_increment,
+                );
+                self.multibody_ledgers.push(None);
+                continue;
+            }
             let driven = self.multibody_driven[root];
             let solved = self
                 .generic_free_vels
@@ -305,6 +316,17 @@ impl VelocitySolver {
             if let Some(momentum) = &momentum {
                 multibody.keep_momentum(momentum, bodies);
             }
+            if !multibody.is_finite() {
+                Self::put_multibody_back(
+                    multibody,
+                    params,
+                    bodies,
+                    &mut self.generic_solver_vels,
+                    &mut self.generic_solver_vels_increment,
+                );
+                self.multibody_ledgers.push(None);
+                continue;
+            }
             self.generic_solver_vels
                 .rows_mut(multibody.solver_id as usize, multibody.ndofs())
                 .copy_from(&multibody.velocities);
@@ -323,6 +345,26 @@ impl VelocitySolver {
                 self_contact_only,
             });
             self.multibody_ledgers.push(ledger);
+        }
+    }
+
+    /// Puts `multibody` back where it last stood finite ([`Multibody::put_back`]) in the middle of
+    /// a step, with the mass matrix of the configuration it is put back at, and its rows of the
+    /// solver's velocities and of their next increment at rest. It stands there to the end of the
+    /// step: the contacts and joints on it still hold the impulses that upset it, which each
+    /// substep left would throw it off with again.
+    fn put_multibody_back(
+        multibody: &mut Multibody,
+        params: &IntegrationParameters,
+        bodies: &mut RigidBodySet,
+        solver_vels: &mut DVector,
+        solver_vels_increment: &mut DVector,
+    ) {
+        multibody.put_back(bodies);
+        multibody.update_mass_matrix(params.dt, bodies);
+        for vels in [solver_vels, solver_vels_increment] {
+            vels.rows_mut(multibody.solver_id as usize, multibody.ndofs())
+                .fill(0.0);
         }
     }
 
@@ -487,15 +529,25 @@ impl VelocitySolver {
         multibodies: &mut MultibodyJointSet,
     ) {
         for (link, ledger) in self.multibody_roots.iter().zip(&self.multibody_ledgers) {
-            if is_last_substep && ledger.is_none() {
-                continue;
-            }
             let multibody = multibodies
                 .get_multibody_mut_internal(link.multibody)
                 .unwrap();
             let solver_vels = self
                 .generic_solver_vels
                 .rows(multibody.solver_id as usize, multibody.ndofs());
+            if multibody.was_put_back() || !solver_vels.iter().all(|v| v.is_finite()) {
+                Self::put_multibody_back(
+                    multibody,
+                    params,
+                    bodies,
+                    &mut self.generic_solver_vels,
+                    &mut self.generic_solver_vels_increment,
+                );
+                continue;
+            }
+            if is_last_substep && ledger.is_none() {
+                continue;
+            }
             multibody.velocities.copy_from(&solver_vels);
             multibody.update_velocities(bodies);
             multibody.update_acceleration(params.dt, bodies, MultibodyForces::Applied);

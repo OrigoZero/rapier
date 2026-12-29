@@ -383,6 +383,25 @@ impl RigidPairContacts {
         }
     }
 
+    /// Clears the impulses of every contact, the ones the last step applied and the ones the next
+    /// solve would open with.
+    pub(crate) fn clear_impulses(&mut self) {
+        for manifold in self
+            .manifolds
+            .iter_mut()
+            .chain(&mut self.solver_clusters)
+            .chain(&mut self.solver_clusters_prev)
+        {
+            for point in &mut manifold.points {
+                point.data = ContactData {
+                    solver_dp1: point.data.solver_dp1,
+                    solver_dp2: point.data.solver_dp2,
+                    ..ContactData::default()
+                };
+            }
+        }
+    }
+
     /// Clears the manifolds and the update's caches; the solver colour is left to the pair
     /// transitions.
     fn clear(&mut self) {

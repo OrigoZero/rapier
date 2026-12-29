@@ -1,6 +1,6 @@
 use crate::alloc_prelude::*;
 use crate::dynamics::RigidBodyVelocity;
-use crate::math::{DVector, Pose, Real};
+use crate::math::{DVector, Pose, Real, Rotation, SpatialVector};
 
 /// A temporary workspace for various updates of the multibody.
 #[cfg_attr(feature = "serde-serialize", derive(Serialize, Deserialize))]
@@ -15,11 +15,25 @@ pub(crate) struct MultibodyWorkspace {
     /// continuous pass did not take it back: the step that follows reads the energy it stands at
     /// from it (see `VelocitySolver::integrate_multibody_positions`).
     pub step_end: Option<MultibodyStepEnd>,
+    /// The last finite configuration the multibody opened a step at, which it is put back at when
+    /// a value of its own turns non-finite (see `Multibody::put_back`): each joint's coordinates
+    /// and rotation, in link order. Read afresh as every step begins.
+    #[cfg_attr(feature = "serde-serialize", serde(skip))]
+    pub finite_joints: Vec<(SpatialVector, Rotation)>,
+    /// The pose the root stood at in the configuration of `finite_joints`.
+    #[cfg_attr(feature = "serde-serialize", serde(skip))]
+    pub finite_root: Option<Pose>,
+    /// Whether the multibody was put back since the step began.
+    #[cfg_attr(feature = "serde-serialize", serde(skip))]
+    pub put_back: bool,
 }
 crate::data::heap_size::heap_size_fields!(MultibodyWorkspace {
     accs,
     position_forces,
     step_end,
+    finite_joints,
+    finite_root,
+    put_back,
     ;
 });
 
@@ -58,6 +72,9 @@ impl MultibodyWorkspace {
             accs: Vec::new(),
             position_forces: DVector::zeros(0),
             step_end: None,
+            finite_joints: Vec::new(),
+            finite_root: None,
+            put_back: false,
         }
     }
 

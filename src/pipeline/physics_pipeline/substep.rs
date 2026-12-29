@@ -16,7 +16,7 @@ use crate::math::{Real, Vector};
 use crate::pipeline::{EventHandler, PhysicsHooks};
 use crate::prelude::ModifiedRigidBodies;
 
-use super::PhysicsPipeline;
+use super::{PhysicsPipeline, Quarantine};
 
 impl PhysicsPipeline {
     fn clear_modified_colliders(
@@ -371,6 +371,7 @@ impl PhysicsPipeline {
         }
 
         // Quarantine user-introduced non-finite state before it reaches the broad-phase.
+        Quarantine::open_multibodies(bodies, multibody_joints);
         self.quarantine.detect_user_changes(bodies, colliders);
 
         // Soft bodies whose settings changed must wake up for the change to take effect; the
@@ -785,6 +786,8 @@ impl PhysicsPipeline {
         self.counters.cd.final_broad_phase_time.pause();
         self.counters.stages.collision_detection_time.pause();
 
+        self.quarantine
+            .report_multibodies(bodies, narrow_phase, impulse_joints, multibody_joints);
         self.counters.step_completed();
     }
 }

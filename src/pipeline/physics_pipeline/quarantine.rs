@@ -7,15 +7,21 @@
 
 use crate::alloc_prelude::*;
 use crate::dynamics::{
-    RigidBody, RigidBodyHandle, RigidBodySet, RigidBodyVelocity, SoftBodyHandle,
+    ImpulseJointSet, MultibodyIndex, MultibodyJointSet, RigidBody, RigidBodyHandle, RigidBodySet,
+    RigidBodyVelocity, SoftBodyHandle,
 };
-use crate::geometry::{ColliderHandle, ColliderSet};
+use crate::geometry::{ColliderHandle, ColliderSet, NarrowPhase};
 use crate::math::{Pose, Vector};
 use crate::pipeline::PhysicsPipeline;
 
 /// Non-finite (NaN or infinite) state detected and neutralized during the last step; reports are
 /// cleared each step. Reported bodies are reset to their last valid pose (when known), zeroed
 /// and disabled (`set_enabled(true)` re-enables them); soft bodies are zeroed and disabled.
+///
+/// A multibody is contained whole: when its own state, or the body of one of its links, goes
+/// non-finite, every link is put back at the last finite configuration the multibody opened a
+/// step at, at rest, and it goes on simulating from there with the next step. Its links stay
+/// enabled, and [`Self::multibodies`] reports it.
 #[derive(Default)]
 pub struct Quarantine {
     /// Bodies disabled because their pose or velocity went non-finite.
@@ -24,6 +30,8 @@ pub struct Quarantine {
     colliders: Vec<ColliderHandle>,
     /// Soft bodies disabled because a particle's position or velocity went non-finite.
     pub(super) soft_bodies: Vec<SoftBodyHandle>,
+    /// Multibodies put back because a value of theirs went non-finite.
+    multibodies: Vec<MultibodyIndex>,
     /// Bodies flagged by the end-of-step advance with their last valid pose;
     /// consumed by `apply_end_step`.
     pub(super) body_workspace: Vec<(RigidBodyHandle, Pose)>,
@@ -35,6 +43,7 @@ crate::data::heap_size::heap_size_fields!(Quarantine {
     bodies,
     colliders,
     soft_bodies,
+    multibodies,
     body_workspace,
     collider_workspace,
     ;
@@ -58,9 +67,17 @@ impl Quarantine {
         &self.soft_bodies
     }
 
+    /// The multibodies put back at their last finite configuration during the last step.
+    pub fn multibodies(&self) -> &[MultibodyIndex] {
+        &self.multibodies
+    }
+
     /// Was nothing quarantined during the last step?
     pub fn is_empty(&self) -> bool {
-        self.bodies.is_empty() && self.colliders.is_empty() && self.soft_bodies.is_empty()
+        self.bodies.is_empty()
+            && self.colliders.is_empty()
+            && self.soft_bodies.is_empty()
+            && self.multibodies.is_empty()
     }
 
     /// Clears the reports at the beginning of a step.
@@ -68,6 +85,54 @@ impl Quarantine {
         self.bodies.clear();
         self.colliders.clear();
         self.soft_bodies.clear();
+        self.multibodies.clear();
+    }
+
+    /// Opens the step for every multibody: each keeps the finite configuration it stands at, and
+    /// one left non-finite between the steps is put back at the last one it kept.
+    pub(super) fn open_multibodies(
+        bodies: &mut RigidBodySet,
+        multibody_joints: &mut MultibodyJointSet,
+    ) {
+        for (_, multibody) in &mut multibody_joints.multibodies {
+            multibody.open_step_finite(bodies);
+        }
+    }
+
+    /// Reports the multibodies put back since the step began, by its opening or by its solve,
+    /// and clears the impulses their contacts and the impulse joints on their links ended the
+    /// step with, which the next one would open its solve with.
+    pub(super) fn report_multibodies(
+        &mut self,
+        bodies: &RigidBodySet,
+        narrow_phase: &mut NarrowPhase,
+        impulse_joints: &mut ImpulseJointSet,
+        multibody_joints: &MultibodyJointSet,
+    ) {
+        for (index, multibody) in multibody_joints.multibodies.iter() {
+            if !multibody.was_put_back() {
+                continue;
+            }
+            self.multibodies.push(MultibodyIndex(index));
+            for link in multibody.links() {
+                let handle = link.rigid_body_handle();
+                if let Some(rb) = bodies.get(handle) {
+                    for collider in rb.colliders() {
+                        narrow_phase.clear_contact_impulses_of(*collider);
+                    }
+                }
+                impulse_joints.map_attached_joints_mut(handle, |_, _, _, joint| {
+                    joint.impulses = Default::default();
+                    joint.reaction = Default::default();
+                    for limit in &mut joint.data.limits {
+                        limit.impulse = 0.0;
+                    }
+                    for motor in &mut joint.data.motors {
+                        motor.impulse = 0.0;
+                    }
+                });
+            }
+        }
     }
 
     /// Neutralizes every non-finite value found in `rb`'s velocities and user forces.
