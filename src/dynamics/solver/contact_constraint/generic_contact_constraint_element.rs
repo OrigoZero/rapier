@@ -825,6 +825,75 @@ impl GenericContactConstraint {
 }
 
 impl GenericContactConstraint {
+    /// Holds each point's friction impulse to the cone of the normal impulse its last solve left,
+    /// taking back from the bodies the part past it. Answers whether one was past it.
+    ///
+    /// The biased pass of a substep solves no friction: it opens with the friction the last
+    /// substep ended with and solves the normal rows alone. Where they settle at less than the
+    /// friction was solved under (a point that parts, one whose load moved to another point), the
+    /// bodies would move through the substep under a friction their contact cannot give.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn generic_hold_tangents_in_cone(
+        normal_parts: &[ContactConstraintNormalPart<Real>],
+        tangent_parts: &mut [ContactConstraintTangentPart<Real>],
+        jacobians: &DVector,
+        dir1: Vector,
+        #[cfg(feature = "dim3")] tangent1: Vector,
+        im1: Vector,
+        im2: Vector,
+        limit: Real,
+        ndofs1: usize,
+        ndofs2: usize,
+        j_id: usize,
+        solver_vel1: &mut GenericRhs,
+        solver_vel2: &mut GenericRhs,
+        solver_vels: &mut DVector,
+    ) -> bool {
+        let mut any = false;
+        #[cfg(feature = "dim3")]
+        let tangents1 = [tangent1, dir1.cross(tangent1)];
+        #[cfg(feature = "dim2")]
+        let tangents1 = [dir1.orthonormal_vector()];
+        let row_step = j_step(ndofs1, ndofs2);
+        let mut tng_j_id = tangent_j_id(j_id, ndofs1, ndofs2);
+
+        for (normal_part, tangent_part) in normal_parts.iter().zip(tangent_parts.iter_mut()) {
+            let held = tangent_part
+                .impulse
+                .cap_magnitude(limit * normal_part.impulse);
+            if held != tangent_part.impulse {
+                let delta = held - tangent_part.impulse;
+                tangent_part.impulse = held;
+                any = true;
+                for t in 0..DIM - 1 {
+                    let row_j_id = tng_j_id + t * row_step;
+                    solver_vel1.apply_impulse(
+                        j_id1(row_j_id, ndofs1, ndofs2),
+                        ndofs1,
+                        delta[t],
+                        jacobians,
+                        tangents1[t],
+                        tangent_part.ii_torque_dir1[t],
+                        solver_vels,
+                        im1,
+                    );
+                    solver_vel2.apply_impulse(
+                        j_id2(row_j_id, ndofs1, ndofs2),
+                        ndofs2,
+                        delta[t],
+                        jacobians,
+                        -tangents1[t],
+                        tangent_part.ii_torque_dir2[t],
+                        solver_vels,
+                        im2,
+                    );
+                }
+            }
+            tng_j_id += row_step * DIM;
+        }
+        any
+    }
+
     /// The friction rows of [`Self::generic_solve_group`], each point's tangent rows solved as
     /// one block with the engaged joint rows of `rows` that act on a multibody the contact acts
     /// on, as [`Self::generic_solve_normals_with_joint_rows`] solves the normal rows. Each tangent

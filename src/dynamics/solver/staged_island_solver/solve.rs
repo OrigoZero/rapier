@@ -432,9 +432,29 @@ pub(super) unsafe fn solve_pass(
             // contact is solved together with the joint rows of its multibodies that bear an
             // impulse (see `coupled_multibody_rows`): solved apart, a light link held on a heavy
             // multibody passes the error between the two rows on a share of its mass a round.
-            if has_generic_joints {
-                let joints = unsafe { &mut *ctx.joint_constraints };
-                for _ in 0..MULTIBODY_CONTACT_ROUNDS {
+            let mut round = 0;
+            let mut rounds = MULTIBODY_CONTACT_ROUNDS;
+            while round < rounds {
+                round += 1;
+                // A pass that solves no friction carries the friction the last one ended with.
+                // It is held to what the normal impulses solved so far bear before the rows are
+                // solved again, so they settle with the friction the links move under, a round
+                // more when some was given back.
+                let mut held = false;
+                if !solve_friction {
+                    for c in contacts.generic_velocity_constraints.iter_mut() {
+                        held |= c.hold_friction_in_cone(
+                            jac,
+                            &mut vs.solver_bodies,
+                            &mut vs.generic_solver_vels,
+                        );
+                    }
+                }
+                if held {
+                    rounds = MULTIBODY_CONTACT_ROUNDS + 1;
+                }
+                if has_generic_joints {
+                    let joints = unsafe { &mut *ctx.joint_constraints };
                     for c in joints.generic_velocity_constraints.iter_mut() {
                         c.solve(
                             &joints.generic_jacobians,
@@ -446,16 +466,8 @@ pub(super) unsafe fn solve_pass(
                         &joints.generic_velocity_constraints,
                         &joints.generic_jacobians,
                     );
-                    for c in contacts.generic_velocity_constraints.iter_mut() {
-                        if vs.coupled_rows.engaged.is_empty() {
-                            c.solve(
-                                jac,
-                                &mut vs.solver_bodies,
-                                &mut vs.generic_solver_vels,
-                                true,
-                                solve_friction,
-                            );
-                        } else {
+                    if !vs.coupled_rows.engaged.is_empty() {
+                        for c in contacts.generic_velocity_constraints.iter_mut() {
                             c.solve_with_joint_rows(
                                 jac,
                                 &mut vs.solver_bodies,
@@ -466,7 +478,19 @@ pub(super) unsafe fn solve_pass(
                                 solve_friction,
                             );
                         }
+                        continue;
                     }
+                } else if !held {
+                    break;
+                }
+                for c in contacts.generic_velocity_constraints.iter_mut() {
+                    c.solve(
+                        jac,
+                        &mut vs.solver_bodies,
+                        &mut vs.generic_solver_vels,
+                        true,
+                        solve_friction,
+                    );
                 }
             }
         }

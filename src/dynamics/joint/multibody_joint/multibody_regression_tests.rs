@@ -3677,3 +3677,67 @@ fn a_free_chain_dropped_onto_the_ground_leaves_it_no_faster_than_a_metre_a_secon
         "a free chain dropped onto the ground left it too fast: {failed:?}"
     );
 }
+
+/// A multibody lifted off ground it was pressed on and held against a sideways pull by friction
+/// goes straight up: the friction of the step before pulls it nowhere once the ground bears
+/// nothing. A biased pass that moved the links under the friction it opened with, with the
+/// contact parted, threw a tumbling figure's links to infinity.
+#[test]
+#[cfg(feature = "dim3")]
+fn friction_moves_no_multibody_its_contact_no_longer_bears_on() {
+    let mut world = PhysicsWorld::new();
+    world.integration_parameters.dt = 1.0 / 30.0;
+    world.gravity = Vector::ZERO;
+    world.insert(
+        RigidBodyBuilder::fixed(),
+        ColliderBuilder::cuboid(20.0, 0.5, 20.0)
+            .translation(Vector::new(0.0, -0.5, 0.0))
+            .friction(1.0),
+    );
+    let mut links = Vec::new();
+    for x in [-0.45 as Real, 0.45] {
+        let (link, _) = world.insert(
+            RigidBodyBuilder::dynamic()
+                .translation(Vector::new(x, 0.1, 0.0))
+                .can_sleep(false),
+            ColliderBuilder::cuboid(0.4, 0.1, 0.4)
+                .mass(1.0)
+                .friction(1.0),
+        );
+        links.push(link);
+    }
+    let joint: GenericJoint = RevoluteJointBuilder::new(Vector::Z)
+        .local_anchor1(Vector::new(0.45, 0.0, 0.0))
+        .local_anchor2(Vector::new(-0.45, 0.0, 0.0))
+        .contacts_enabled(false)
+        .build()
+        .into();
+    world
+        .insert_multibody_joint(links[0], links[1], joint)
+        .unwrap();
+    for link in &links {
+        world.bodies[*link].add_force(Vector::new(0.0, -2000.0, 1000.0), true);
+    }
+    for _ in 0..20 {
+        world.step();
+    }
+    let at = |world: &PhysicsWorld| -> Vec<Vector> {
+        let of = |link: &RigidBodyHandle| world.bodies[*link].translation();
+        links.iter().map(of).collect()
+    };
+    let held = at(&world);
+    for link in &links {
+        world.bodies[*link].reset_forces(true);
+        world.bodies[*link].add_force(Vector::new(0.0, 200.0, 0.0), true);
+    }
+    world.step();
+    let lifted = at(&world);
+    for (a, b) in lifted.iter().zip(&held) {
+        assert!(a.y - b.y > 0.01, "the link was not lifted: {} m", a.y - b.y);
+        let aside = (a.z - b.z).abs();
+        assert!(
+            aside < 1.0e-3,
+            "the friction moved a lifted link {aside} m aside"
+        );
+    }
+}
