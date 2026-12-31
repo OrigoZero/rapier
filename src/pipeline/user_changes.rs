@@ -1,7 +1,7 @@
 use crate::alloc_prelude::*;
 use crate::dynamics::{
-    ImpulseJointSet, IslandManager, JointEnabled, MultibodyJointSet, RigidBodyChanges,
-    RigidBodyHandle, RigidBodySet,
+    ImpulseJointSet, IslandManager, MultibodyJointSet, RigidBodyChanges, RigidBodyHandle,
+    RigidBodySet,
 };
 use crate::geometry::{
     ColliderChanges, ColliderEnabled, ColliderHandle, ColliderPosition, ColliderSet,
@@ -150,26 +150,9 @@ pub(crate) fn handle_user_changes_to_rigid_bodies(
                     co.changes |= ColliderChanges::ENABLED_OR_DISABLED;
                 }
 
-                // Propagate the rigid-body’s enabled/disable status to its attached impulse joints.
-                let mut joint_island_events = Vec::new();
-                impulse_joints.map_attached_joints_mut(*handle, |rb1, rb2, joint_handle, joint| {
-                    if rb.enabled && joint.data.enabled == JointEnabled::DisabledByAttachedBody {
-                        joint.data.enabled = JointEnabled::Enabled;
-                        joint_island_events.push(crate::dynamics::ImpulseJointIslandEvent::Link {
-                            handle: joint_handle,
-                            body1: rb1,
-                            body2: rb2,
-                        });
-                    } else if !rb.enabled && joint.data.enabled == JointEnabled::Enabled {
-                        joint.data.enabled = JointEnabled::DisabledByAttachedBody;
-                        joint_island_events.push(
-                            crate::dynamics::ImpulseJointIslandEvent::Unlink {
-                                handle: joint_handle,
-                            },
-                        );
-                    }
-                });
-                impulse_joints.island_events.extend(joint_island_events);
+                // The status of its attached impulse joints follows from both of their bodies: they
+                // are settled once every body's change is in (`flush_modified_joints`).
+                impulse_joints.mark_attached_joints_modified(*handle);
 
                 // Persistent islands: a body toggling enabled/disabled changes
                 // which bodies its multibody's connectivity chain spans.
