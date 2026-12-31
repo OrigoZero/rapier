@@ -159,7 +159,10 @@ impl ParallelInteractionGroups {
                         bcolors[id] |= 1 << *color;
                     }
                 }
-                (true, true) => unreachable!(),
+                (true, true) => unreachable!(
+                    "an enabled joint between {:?} and {:?}, neither of which has a solver body",
+                    joint.body1, joint.body2
+                ),
             }
         }
 

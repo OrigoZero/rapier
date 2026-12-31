@@ -7,7 +7,7 @@ use crate::geometry::{InteractionGraph, RigidBodyGraphIndex, TemporaryInteractio
 use crate::data::Coarena;
 use crate::data::arena::Arena;
 use crate::dynamics::{
-    GenericJoint, ImpulseJointHandle, IslandManager, RigidBodyHandle, RigidBodySet,
+    GenericJoint, ImpulseJointHandle, IslandManager, JointEnabled, RigidBodyHandle, RigidBodySet,
 };
 
 pub(crate) type JointIndex = usize;
@@ -55,12 +55,17 @@ pub struct ImpulseJointSet {
     /// drained at the start of the next timestep, in order.
     #[cfg_attr(feature = "serde-serialize", serde(skip))]
     pub(crate) island_events: Vec<crate::dynamics::ImpulseJointIslandEvent>,
-    /// Joints accessed mutably since the last timestep: their enabled status may have changed,
-    /// so their island links are refreshed by [`Self::flush_modified_joints`].
+    /// Joints inserted, rewired, accessed mutably or attached to a body switched on or off since
+    /// the last timestep: [`Self::flush_modified_joints`] settles their enabled status and
+    /// refreshes their island links.
     #[cfg_attr(feature = "serde-serialize", serde(skip))]
     modified_joints: Vec<ImpulseJointHandle>,
-    /// Set by [`Self::iter_mut`]: every joint counts as modified.
-    #[cfg_attr(feature = "serde-serialize", serde(skip))]
+    /// Every joint counts as modified: set by [`Self::iter_mut`], and in a set read back from its
+    /// bytes, which hold neither the list above nor the island events.
+    #[cfg_attr(
+        feature = "serde-serialize",
+        serde(skip, default = "all_joints_modified_when_read_back")
+    )]
     all_joints_modified: bool,
     /// Bumped by every mutation that can affect the solver's joint constraint assembly (joint
     /// insertion/removal, mutable joint access, user-changes to a rigid-body with attached joints).
@@ -72,6 +77,10 @@ pub struct ImpulseJointSet {
     /// identical, so the caller's previous output is reused untouched.
     #[cfg_attr(feature = "serde-serialize", serde(skip))]
     selection_epochs: Option<(u32, u32)>,
+}
+#[cfg(feature = "serde-serialize")]
+fn all_joints_modified_when_read_back() -> bool {
+    true
 }
 crate::data::heap_size::heap_size_fields!(ImpulseJointSet {
     rb_graph_ids,
@@ -207,13 +216,24 @@ impl ImpulseJointSet {
             .map(|inter| (inter.0, inter.1, inter.2.handle, inter.2))
     }
 
+    /// Counts the joints attached to `body` as modified: whether they are enabled follows from
+    /// whether `body` is switched on.
+    pub(crate) fn mark_attached_joints_modified(&mut self, body: RigidBodyHandle) {
+        self.bump_assembly_epoch();
+        if let Some(id) = self.rb_graph_ids.get(body.0) {
+            let attached = self.joint_graph.interactions_with(*id);
+            self.modified_joints
+                .extend(attached.map(|inter| inter.2.handle));
+        }
+    }
+
     /// Iterates through all the impulse joints attached to the given rigid-body.
     pub fn map_attached_joints_mut(
         &mut self,
         body: RigidBodyHandle,
         mut f: impl FnMut(RigidBodyHandle, RigidBodyHandle, ImpulseJointHandle, &mut ImpulseJoint),
     ) {
-        self.bump_assembly_epoch();
+        self.mark_attached_joints_modified(body);
         self.rb_graph_ids.get(body.0).into_iter().for_each(|id| {
             for inter in self.joint_graph.interactions_with_mut(*id) {
                 (f)(inter.0, inter.1, inter.3.handle, inter.3)
@@ -324,15 +344,30 @@ impl ImpulseJointSet {
             .map(|e| (e.weight.handle, &mut e.weight))
     }
 
-    /// Queues an island link (or unlink) for each joint accessed mutably since the last call,
-    /// matching its current enabled status, so enabling or disabling a joint merges or splits
-    /// islands. Both events are no-ops for a joint already in that state.
-    pub(crate) fn flush_modified_joints(&mut self) {
+    /// Settles whether each joint modified since the last call is enabled, and queues an island
+    /// link (or unlink) for it, so a joint switched on or off merges or splits islands. Both
+    /// events are no-ops for a joint already in that state.
+    ///
+    /// A joint is held off ([`JointEnabled::DisabledByAttachedBody`]) while either of its bodies
+    /// is switched off, whichever came first: the joint, or the switch. The solver holds no slot
+    /// for a switched-off body, so an enabled joint has two bodies it can read.
+    pub(crate) fn flush_modified_joints(&mut self, bodies: &RigidBodySet) {
         let mut handles = core::mem::take(&mut self.modified_joints);
         let all = core::mem::take(&mut self.all_joints_modified);
-        let graph = &self.joint_graph.graph;
+        let graph = &mut self.joint_graph.graph;
         let island_events = &mut self.island_events;
-        let mut push_event = |joint: &ImpulseJoint| {
+        let mut any_switched = false;
+        let mut settle = |joint: &mut ImpulseJoint| {
+            let bodies_on = [joint.body1, joint.body2]
+                .iter()
+                .all(|body| bodies.get(*body).is_some_and(|rb| rb.is_enabled()));
+            let settled = match joint.data.enabled {
+                JointEnabled::Enabled if !bodies_on => JointEnabled::DisabledByAttachedBody,
+                JointEnabled::DisabledByAttachedBody if bodies_on => JointEnabled::Enabled,
+                settled => settled,
+            };
+            any_switched |= settled != joint.data.enabled;
+            joint.data.enabled = settled;
             island_events.push(if joint.data.is_enabled() {
                 crate::dynamics::ImpulseJointIslandEvent::Link {
                     handle: joint.handle,
@@ -347,17 +382,23 @@ impl ImpulseJointSet {
         };
 
         if all {
-            graph.edges.iter().for_each(|edge| push_event(&edge.weight));
+            graph
+                .edges
+                .iter_mut()
+                .for_each(|edge| settle(&mut edge.weight));
         } else {
             for handle in &handles {
                 if let Some(joint) = self
                     .joint_ids
                     .get(handle.0)
-                    .and_then(|id| graph.edge_weight(*id))
+                    .and_then(|id| graph.edge_weight_mut(*id))
                 {
-                    push_event(joint);
+                    settle(joint);
                 }
             }
+        }
+        if any_switched {
+            self.bump_assembly_epoch();
         }
 
         // Keep the allocation.
@@ -451,6 +492,7 @@ impl ImpulseJointSet {
                 });
         }
 
+        self.modified_joints.push(ImpulseJointHandle(handle));
         ImpulseJointHandle(handle)
     }
 
@@ -563,6 +605,7 @@ impl ImpulseJointSet {
                 });
         }
 
+        self.modified_joints.push(handle);
         self.joint_graph.graph.edge_weight_mut(new_edge_id)
     }
 

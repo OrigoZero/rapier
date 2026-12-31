@@ -11,3 +11,5 @@ mod impulse_joint_handle;
 mod impulse_joint_regression_tests;
 #[cfg(feature = "alloc")]
 mod impulse_joint_set;
+#[cfg(all(test, feature = "dim3"))]
+mod impulse_joint_switched_off_tests;
