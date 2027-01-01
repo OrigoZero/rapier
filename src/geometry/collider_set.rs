@@ -2,7 +2,8 @@ use crate::alloc_prelude::*;
 use crate::data::arena::Arena;
 use crate::data::{HasModifiedFlag, ModifiedObjects};
 use crate::dynamics::{
-    IslandManager, RigidBodyHandle, RigidBodySet, SoftBindingError, SoftBodySet, SoftMeshBinding,
+    IslandManager, MassProperties, RigidBodyChanges, RigidBodyHandle, RigidBodySet,
+    SoftBindingError, SoftBodySet, SoftMeshBinding,
 };
 use crate::geometry::{Collider, ColliderChanges, ColliderHandle, ColliderParent};
 use crate::math::{DIM, Pose, Vector};
@@ -86,6 +87,15 @@ impl ColliderSet {
     /// broadphase updates automatically.
     pub fn take_modified(&mut self) -> ModifiedColliders {
         core::mem::take(&mut self.modified_colliders)
+    }
+
+    /// The colliders modified since the last step: each one the caller inserted, moved,
+    /// reshaped or handed to another body, and each one the last step moved with its body.
+    /// A handle whose collider was removed since may still be listed.
+    ///
+    /// [`Collider::changes`] says what changed about each.
+    pub fn modified_colliders(&self) -> &[ColliderHandle] {
+        &self.modified_colliders
     }
 
     pub(crate) fn set_modified(&mut self, modified: ModifiedColliders) {
@@ -378,6 +388,63 @@ impl ColliderSet {
                 }
                 None => collider.parent = None,
             }
+        }
+    }
+
+    /// Hands a collider from the body it rides to another one, where it stands at
+    /// `pos_wrt_parent`, and leaves the other colliders of the body it rode as they are.
+    ///
+    /// [`Self::set_parent`] has the next step place, pair and weigh again every collider of both
+    /// bodies. This has it do so for the colliders of `new_parent` alone: the colliders that stay
+    /// have not moved, so their broad-phase leaves, their contacts and the sleep of whatever
+    /// rests on them stand, and the cost of taking a part off a body follows the part. The body
+    /// the collider rode is weighed again only when the collider gave it mass.
+    ///
+    /// Does nothing when the collider or `new_parent` does not exist.
+    pub fn hand_over(
+        &mut self,
+        handle: ColliderHandle,
+        new_parent: RigidBodyHandle,
+        pos_wrt_parent: Pose,
+        bodies: &mut RigidBodySet,
+    ) {
+        if !bodies.contains(new_parent) {
+            return;
+        }
+        let Some(collider) = self.get_mut(handle) else {
+            return;
+        };
+        let rode = collider.parent.map(|p| p.handle);
+        collider.changes |= ColliderChanges::PARENT;
+        let parent = ColliderParent {
+            handle: new_parent,
+            pos_wrt_parent,
+        };
+        collider.parent = Some(parent);
+        if rode == Some(new_parent) {
+            return;
+        }
+
+        if let Some(rode) = rode {
+            let weightless =
+                collider.mprops.mass_properties(&*collider.shape) == MassProperties::default();
+            if weightless {
+                if let Some(rb) = bodies.get_mut_internal(rode) {
+                    rb.let_go_of_collider(handle);
+                }
+            } else if let Some(rb) = bodies.get_mut_internal_with_modification_tracking(rode) {
+                rb.let_go_of_collider(handle);
+                rb.changes |= RigidBodyChanges::LOCAL_MASS_PROPERTIES;
+            }
+        }
+        if let Some(rb) = bodies.get_mut(new_parent) {
+            rb.add_collider_internal(
+                handle,
+                &parent,
+                &mut collider.pos,
+                &collider.shape,
+                &collider.mprops,
+            );
         }
     }
 

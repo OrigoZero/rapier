@@ -114,6 +114,12 @@ impl RigidBodySet {
         core::mem::take(&mut self.modified_bodies)
     }
 
+    /// The bodies modified since the last step. A handle whose body was removed since may still
+    /// be listed.
+    pub fn modified_bodies(&self) -> &[RigidBodyHandle] {
+        &self.modified_bodies
+    }
+
     /// Returns how many rigid bodies are currently in this collection.
     pub fn len(&self) -> usize {
         self.bodies.len()

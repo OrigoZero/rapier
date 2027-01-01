@@ -423,6 +423,12 @@ impl Collider {
         }
     }
 
+    /// What was modified about this collider since the last step, by the caller or by the last
+    /// step moving it with its body.
+    pub fn changes(&self) -> ColliderChanges {
+        self.changes
+    }
+
     /// Returns `true` if this collider is active in the simulation.
     ///
     /// Disabled colliders are excluded from collision detection and physics.

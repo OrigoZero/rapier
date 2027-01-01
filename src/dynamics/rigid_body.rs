@@ -978,6 +978,29 @@ impl RigidBody {
         }
     }
 
+    /// States the whole of this body's mass properties, for a body whose colliders give it none
+    /// (each of density 0), in place of the additional ones it held.
+    ///
+    /// They are in effect at once and no collider is read, where
+    /// [`Self::set_additional_mass_properties`] has the next step sum and bound every collider of
+    /// the body again. Meant for a body that lost colliders and stays where it is: the bound on
+    /// how far its colliders reach from its centre of mass is moved with that centre and stays a
+    /// bound.
+    pub fn state_mass_properties(&mut self, props: MassProperties) {
+        if self.is_soft_frame() {
+            // A soft-frame proxy's state is derived from its cluster's particles: this
+            // setter is ignored for it.
+            return;
+        }
+        let moved = (props.local_com - self.mprops.local_mprops.local_com).length();
+        self.mprops.max_extent += moved;
+        self.mprops.additional_local_mprops =
+            Some(Box::new(RigidBodyAdditionalMassProps::MassProps(props)));
+        self.mprops.local_mprops = props;
+        self.mprops
+            .update_world_mass_properties(self.body_type, &self.pos.position);
+    }
+
     /// Returns handles of all colliders attached to this body.
     ///
     /// Use to iterate over a body's collision shapes or to modify them.
@@ -1161,6 +1184,13 @@ impl RigidBody {
     pub(crate) fn remove_collider_internal(&mut self, handle: ColliderHandle) {
         if let Some(i) = self.colliders.0.iter().position(|e| *e == handle) {
             self.changes.set(RigidBodyChanges::COLLIDERS, true);
+            self.colliders.0.swap_remove(i);
+        }
+    }
+
+    /// Takes a collider off this body whose other colliders stay as they are.
+    pub(crate) fn let_go_of_collider(&mut self, handle: ColliderHandle) {
+        if let Some(i) = self.colliders.0.iter().position(|e| *e == handle) {
             self.colliders.0.swap_remove(i);
         }
     }
