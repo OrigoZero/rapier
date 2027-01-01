@@ -53,6 +53,10 @@ pub struct Collider {
     pub(crate) shape: ColliderShape,
     pub(crate) mprops: ColliderMassProps,
     pub(crate) changes: ColliderChanges,
+    /// Where the shape was edited since the last step, in its local space
+    /// (`ColliderChanges::EDITED`). Without one, the edit reaches the whole shape.
+    #[cfg_attr(feature = "serde-serialize", serde(skip))]
+    pub(crate) edited_region: Option<Aabb>,
     pub(crate) parent: Option<ColliderParent>,
     pub(crate) pos: ColliderPosition,
     pub(crate) material: ColliderMaterial,
@@ -247,6 +251,7 @@ impl Collider {
             shape,
             mprops,
             changes: _changes, // Will be set to ALL.
+            edited_region: _edited, // Covered by ALL.
             parent: _parent,   // This function cannot be used to reparent the collider.
             pos,
             material,
@@ -681,6 +686,44 @@ impl Collider {
     pub fn shape_mut(&mut self) -> &mut dyn Shape {
         self.changes.insert(ColliderChanges::SHAPE);
         self.shape.make_mut()
+    }
+
+    /// Edits the geometric shape of this collider in place, where `edit` changes it within
+    /// `region` (in the shape's local space) alone.
+    ///
+    /// This is for a large shape many bodies touch, such as a voxels terrain a game digs into.
+    /// The pairs this collider makes with the colliders that reach `region` are updated at the
+    /// next step and keep what their contacts have accumulated; every other pair goes on as it
+    /// was. Three things are left to the caller, which [`Self::shape_mut`] does not ask for:
+    /// - waking the sleeping bodies `region` holds up or reaches;
+    /// - stating the collider's mass anew ([`Self::set_mass_properties`]) where its parent body's
+    ///   mass depends on it;
+    /// - keeping the shape one with a finite bounding box.
+    ///
+    /// If the shape is shared by multiple colliders, it will be cloned first so that `self`
+    /// contains a unique copy of it.
+    pub fn edit_shape_in(&mut self, region: Aabb, edit: impl FnOnce(&mut dyn Shape)) {
+        edit(self.shape.make_mut());
+        let edited = self.changes.contains(ColliderChanges::EDITED);
+        self.edited_region = Some(match self.edited_region.filter(|_| edited) {
+            Some(before) => before.merged(&region),
+            None => region,
+        });
+        self.changes.insert(ColliderChanges::EDITED);
+    }
+
+    /// The changes of this collider a pair it makes with a collider standing at `reached`
+    /// (in world space) is to take into account: an edit elsewhere in its shape is none.
+    pub(crate) fn changes_reaching(&self, reached: &Aabb) -> ColliderChanges {
+        let mut changes = self.changes;
+        if changes.contains(ColliderChanges::EDITED)
+            && self
+                .edited_region
+                .is_some_and(|region| !region.transform_by(&self.pos).intersects(reached))
+        {
+            changes.remove(ColliderChanges::EDITED);
+        }
+        changes
     }
 
     /// Sets the shape of this collider.
@@ -1628,6 +1671,7 @@ impl ColliderBuilder {
             material,
             parent: None,
             changes,
+            edited_region: None,
             pos,
             flags,
             coll_type,

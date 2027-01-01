@@ -91,6 +91,18 @@ pub(super) fn process_pair(
     let pair = &mut edge.weight;
     let co1 = &colliders[pair.collider1];
     let co2 = &colliders[pair.collider2];
+    // An edit of one collider's shape is a change of this pair where it lies within reach of
+    // the other collider.
+    let changes_of = |co: &crate::geometry::Collider, other: &crate::geometry::Collider| {
+        if co.changes.contains(ColliderChanges::EDITED) {
+            let reach = prediction_distance + co.contact_skin();
+            co.changes_reaching(&other.compute_collision_aabb(reach))
+        } else {
+            co.changes
+        }
+    };
+    let changes1 = changes_of(co1, co2);
+    let changes2 = changes_of(co2, co1);
 
     let body_awake = |co: &crate::geometry::Collider| {
         co.parent.as_ref().is_some_and(|p| {
@@ -100,8 +112,8 @@ pub(super) fn process_pair(
                 .unwrap_or(false)
         })
     };
-    if !co1.changes.needs_narrow_phase_update()
-        && !co2.changes.needs_narrow_phase_update()
+    if !changes1.needs_narrow_phase_update()
+        && !changes2.needs_narrow_phase_update()
         && !body_awake(co1)
         && !body_awake(co2)
     {
@@ -130,7 +142,7 @@ pub(super) fn process_pair(
                 | ColliderChanges::LOCAL_MASS_PROPERTIES;
             let hooks_involved = !(co1.flags.active_hooks | co2.flags.active_hooks).is_empty();
 
-            if ((co1.changes | co2.changes) & !recycle_safe).is_empty() && !hooks_involved {
+            if ((changes1 | changes2) & !recycle_safe).is_empty() && !hooks_involved {
                 let pos12 = co1.pos.inv_mul(&co2.pos);
                 // Conservative bound on how far any contact point moved in
                 // the pair's local space since the last full update (chord
@@ -476,8 +488,8 @@ pub(super) fn process_pair(
         // update: a pair that first meets lying inside one another is parting.
         let met_before = rigid.manifolds.iter().any(|m| !m.points.is_empty());
 
-        if co1.changes.contains(ColliderChanges::SHAPE)
-            || co2.changes.contains(ColliderChanges::SHAPE)
+        if changes1.contains(ColliderChanges::SHAPE)
+            || changes2.contains(ColliderChanges::SHAPE)
         {
             // The shape changed so the workspace is no longer valid.
             rigid.workspace = None;
@@ -851,7 +863,7 @@ pub(super) fn process_pair(
             // collider per full update; the extents only change when a
             // shape does, so reuse the previous full update's value.
             let shapes_changed =
-                (co1.changes | co2.changes).contains(crate::geometry::ColliderChanges::SHAPE);
+                (changes1 | changes2).intersects(ColliderChanges::SHAPE | ColliderChanges::EDITED);
             let max_extent = match &rigid.recycle_state {
                 Some(state) if !shapes_changed => state.max_extent,
                 _ => {

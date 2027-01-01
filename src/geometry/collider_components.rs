@@ -47,6 +47,11 @@ bitflags::bitflags! {
         /// This flag is automatically set by the `PhysicsPipeline` when the
         /// `RigidBodyChanges::MOTION` of the parent rigid-body of this collider is detected.
         const PARENT_MOTION = 1 << 11;
+        /// Flag indicating that the collider's shape was edited in place within a region
+        /// (`Collider::edit_shape_in`): BF update, and NF update of the pairs whose other
+        /// collider reaches that region, without invalidating their workspaces. Every other
+        /// pair goes on as if nothing had changed, and no body is woken.
+        const EDITED = 1 << 12;
     }
 }
 
@@ -65,7 +70,8 @@ impl ColliderChanges {
                 | ColliderChanges::SHAPE
                 | ColliderChanges::ENABLED_OR_DISABLED
                 | ColliderChanges::DEFORMED
-                | ColliderChanges::PARENT_MOTION,
+                | ColliderChanges::PARENT_MOTION
+                | ColliderChanges::EDITED,
         )
     }
 
