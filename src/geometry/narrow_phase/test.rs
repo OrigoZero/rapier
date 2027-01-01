@@ -729,3 +729,91 @@ pub fn ball_rolling_on_voxels_keeps_solver_graph_exact() {
         }
     }
 }
+
+/// Voxels taken out of a floor by `Collider::edit_shape_in` let the box over them fall at the next
+/// step, while a box asleep elsewhere on the floor sleeps on and one sliding over it keeps what
+/// its contacts have accumulated.
+#[test]
+#[cfg(feature = "dim3")]
+pub fn a_region_edited_in_a_voxels_floor_changes_the_contacts_that_reach_it_alone() {
+    use crate::math::{IVector, Real};
+    use crate::parry::bounding_volume::{Aabb, BoundingVolume};
+
+    let mut bodies = RigidBodySet::new();
+    let mut colliders = ColliderSet::new();
+    let mut impulse_joints = ImpulseJointSet::new();
+    let mut multibody_joints = MultibodyJointSet::new();
+    let mut soft_bodies = SoftBodySet::new();
+    let mut islands = IslandManager::new();
+    let mut broad_phase = DefaultBroadPhase::new();
+    let mut narrow_phase = NarrowPhase::new();
+    let mut ccd = CCDSolver::new();
+    let mut pipeline = PhysicsPipeline::new();
+    let params = IntegrationParameters::default();
+
+    let cells: Vec<IVector> = (0..32 * 32)
+        .map(|i| IVector::new(i % 32, 0, i / 32))
+        .collect();
+    let floor = colliders.insert(ColliderBuilder::voxels(Vector::splat(1.0), &cells).build());
+    let mut add_box = |x: Real, z: Real, colliders: &mut ColliderSet| {
+        let body = bodies.insert(
+            RigidBodyBuilder::dynamic().translation(Vector::new(x, 1.4, z)),
+        );
+        let collider = ColliderBuilder::cuboid(0.4, 0.4, 0.4).friction(0.2);
+        let collider = colliders.insert_with_parent(collider, body, &mut bodies);
+        (body, collider)
+    };
+    let (over, _) = add_box(4.5, 4.5, &mut colliders);
+    let (asleep, _) = add_box(20.5, 20.5, &mut colliders);
+    let (sliding, sliding_collider) = add_box(4.5, 20.5, &mut colliders);
+
+    for step in 0..400 {
+        if step == 300 {
+            assert!(bodies[over].is_sleeping() && bodies[asleep].is_sleeping());
+            bodies[sliding].set_linvel(Vector::new(3.0, 0.0, 0.0), true);
+        }
+        let edited = step == 310;
+        if edited {
+            let (mins, maxs) = (Vector::new(4.0, 0.0, 4.0), Vector::new(5.0, 1.0, 5.0));
+            let region = Aabb::new(mins, maxs).loosened(1.0);
+            colliders[floor].edit_shape_in(region, |shape| {
+                let voxels = shape.as_voxels_mut().unwrap();
+                let _ = voxels.set_voxel(IVector::new(4, 0, 4), false);
+            });
+            islands.wake_up(&mut bodies, over, true);
+        }
+        pipeline.step(
+            Vector::new(0.0, -9.81, 0.0),
+            &params,
+            &mut islands,
+            &mut broad_phase,
+            &mut narrow_phase,
+            &mut bodies,
+            &mut colliders,
+            &mut impulse_joints,
+            &mut multibody_joints,
+            &mut soft_bodies,
+            &mut ccd,
+            &(),
+            &(),
+        );
+        if edited {
+            assert!(bodies[over].linvel().y < -0.1, "{}", bodies[over].linvel());
+        }
+        if step >= 300 {
+            assert!(bodies[asleep].is_sleeping(), "step {step}");
+        }
+        if step >= 310 {
+            assert!(bodies[sliding].linvel().y.abs() < 1.0e-3, "step {step}");
+            let pair = narrow_phase.contact_pair(floor, sliding_collider).unwrap();
+            let pressed: Real = pair
+                .solver_manifolds()
+                .iter()
+                .flat_map(|m| m.points.iter())
+                .map(|p| p.data.impulse)
+                .sum();
+            assert!(pressed > 0.0, "step {step}");
+        }
+    }
+    assert!(bodies[over].translation().y < 0.0);
+}
