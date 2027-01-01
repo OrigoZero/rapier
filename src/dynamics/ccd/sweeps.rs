@@ -91,6 +91,7 @@ fn is_composite_shape(shape: &dyn Shape) -> bool {
         TypedShape::TriMesh(_)
             | TypedShape::Polyline(_)
             | TypedShape::HeightField(_)
+            | TypedShape::Voxels(_)
             | TypedShape::Compound(_)
     )
 }
@@ -488,7 +489,7 @@ fn cast_collider_pair(
         Some(proxy) => TargetKind::Proxy(proxy),
         None if is_composite_shape(shape2) => TargetKind::Composite,
         // Targets with neither a point-cloud proxy nor a supported composite sweep
-        // (cylinders, cones, voxels, custom shapes): one whole-collider nonlinear cast.
+        // (cylinders, cones, custom shapes): one whole-collider nonlinear cast.
         None => {
             return fallback_nonlinear_fraction(
                 dispatcher,
@@ -599,7 +600,8 @@ fn cast_sub_shape(
             TargetKind::Composite if matches!(shape2.as_typed_shape(), TypedShape::Compound(_)) => {
                 Real::MAX
             }
-            // A mesh, polyline or heightfield sweeps its elements as proxies without a radius.
+            // A mesh, polyline, heightfield or voxels shape sweeps its elements as proxies
+            // without a radius.
             TargetKind::Composite => sub.proxy.radius,
         };
         return Some(Impact::from_proxy_sweep(output.fraction, output.normal, radius, linear_slop));
@@ -631,7 +633,7 @@ fn cast_sub_shape(
 }
 
 /// Nonlinear shape-cast fallback for pairs the proxy sweep can't handle (cylinder, cone or
-/// custom fast shapes; cylinder, cone, voxels or custom targets). Motion is derived from
+/// custom fast shapes; cylinder, cone or custom targets). Motion is derived from
 /// the solved effective velocities, like rapier's historical CCD.
 fn fallback_nonlinear_fraction(
     dispatcher: &dyn QueryDispatcher,

@@ -154,10 +154,10 @@ tempfile = "3"
 # parry from our fork OrigoZero/parry, branch `zero`, at the commit the engine
 # pins, so this workspace's tests (the determinism goldens among them) step the
 # collision code the engine runs.
-parry2d = { git = "https://github.com/OrigoZero/parry", rev = "f30e9dc94284e3c69103f6c057ed676d87daaf58" }
-parry3d = { git = "https://github.com/OrigoZero/parry", rev = "f30e9dc94284e3c69103f6c057ed676d87daaf58" }
-parry2d-f64 = { git = "https://github.com/OrigoZero/parry", rev = "f30e9dc94284e3c69103f6c057ed676d87daaf58" }
-parry3d-f64 = { git = "https://github.com/OrigoZero/parry", rev = "f30e9dc94284e3c69103f6c057ed676d87daaf58" }
+parry2d = { git = "https://github.com/OrigoZero/parry", rev = "5cd13ae66871a0dc3f7e01950e37576c83d7538a" }
+parry3d = { git = "https://github.com/OrigoZero/parry", rev = "5cd13ae66871a0dc3f7e01950e37576c83d7538a" }
+parry2d-f64 = { git = "https://github.com/OrigoZero/parry", rev = "5cd13ae66871a0dc3f7e01950e37576c83d7538a" }
+parry3d-f64 = { git = "https://github.com/OrigoZero/parry", rev = "5cd13ae66871a0dc3f7e01950e37576c83d7538a" }
 #xurdf = { path = "../xurdf/xurdf" }
 
 #simba = { path = "../simba" }
