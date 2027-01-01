@@ -208,6 +208,12 @@ fn clear_pair_solver_color(masks: &mut [u128], pair: &mut ContactPair) {
     pair.solver_color_bodies = [u32::MAX; 2];
 }
 
+/// How many of a pair's solver manifolds hold a live solver-graph entry.
+fn manifolds_in_graph(pair: &ContactPair) -> usize {
+    let manifolds = pair.solver_manifolds().iter();
+    manifolds.filter(|m| m.data.graph_pos.is_some()).count()
+}
+
 /// Clears a filtered-out pair's contacts, reporting whether a solver manifold still held
 /// a live solver-graph entry: clearing destroys the `graph_pos` back-references the
 /// incremental maintenance needs, so `true` must force a full rebuild (`OUTCOME_CLEARED_IN_GRAPH`).

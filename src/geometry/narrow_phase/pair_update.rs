@@ -3,8 +3,8 @@
 //! computation, solver-contact generation, and begin/end-touch bookkeeping.
 
 use super::{
-    PAIR_HINT_COUNT_MASK, PAIR_HINT_DYN_BIT, clear_filtered_pair, pair_qualified_manifold_count,
-    single_manifold_bucket_drift,
+    PAIR_HINT_COUNT_MASK, PAIR_HINT_DYN_BIT, clear_filtered_pair, manifolds_in_graph,
+    pair_qualified_manifold_count, single_manifold_bucket_drift,
 };
 #[cfg(not(feature = "parallel"))]
 use crate::alloc_prelude::*;
@@ -191,6 +191,11 @@ pub(super) fn process_pair(
     let had_unstable_ordinals = pair.rigid().is_some_and(|r| {
         r.workspace.is_some() || !r.solver_clusters.is_empty() || r.manifolds.len() > 1
     });
+    // How many solver manifolds the solver graph held an entry of. A contact query may replace
+    // a manifold with a new one (the ball query of a voxels shape does, where the ball comes to
+    // touch fewer voxels), and the entry of the one it replaced is then reachable through no
+    // `graph_pos`.
+    let held_in_graph = manifolds_in_graph(pair);
     let rb_handle1 = co1.parent.map(|p| p.handle);
     let rb_handle2 = co2.parent.map(|p| p.handle);
     let mut outcome = OUTCOME_SKIPPED;
@@ -940,13 +945,14 @@ pub(super) fn process_pair(
 
     // Composite pairs have unstable manifold ordinals (see `OUTCOME_FULL_COMPOSITE`),
     // so signal a full rebuild, as does a pair that held unstable ordinals before this
-    // update (a composite shape replaced by a convex one). Must be checked before the
-    // `FULL_CLEAN` shortcut: a surviving manifold can look "clean" while a dropped
-    // sibling leaked its graph slot.
+    // update (a composite shape replaced by a convex one) and a pair whose update dropped a
+    // manifold the graph holds an entry of. Must be checked before the `FULL_CLEAN` shortcut:
+    // a surviving manifold can look "clean" while a dropped sibling leaked its graph slot.
     if outcome == OUTCOME_FULL
         && (part_manifolds
             || had_unstable_ordinals
-            || pair.rigid().is_some_and(|r| r.workspace.is_some()))
+            || pair.rigid().is_some_and(|r| r.workspace.is_some())
+            || manifolds_in_graph(pair) < held_in_graph)
     {
         return OUTCOME_FULL_COMPOSITE;
     }
