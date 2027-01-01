@@ -647,3 +647,85 @@ pub fn a_mesh_collider_made_convex_under_resting_bodies_leaves_no_stale_solver_c
         }
     }
 }
+
+#[test]
+#[cfg(feature = "dim3")]
+pub fn ball_rolling_on_voxels_keeps_solver_graph_exact() {
+    use crate::math::IVector;
+
+    for clustering in [true, false] {
+        let mut bodies = RigidBodySet::new();
+        let mut colliders = ColliderSet::new();
+        let mut islands = IslandManager::new();
+        let mut broad_phase = DefaultBroadPhase::new();
+        let mut narrow_phase = NarrowPhase::new();
+        let mut impulse_joints = ImpulseJointSet::new();
+        let mut multibody_joints = MultibodyJointSet::new();
+        let mut soft_bodies = SoftBodySet::new();
+        let mut ccd = CCDSolver::new();
+        let mut pipeline = PhysicsPipeline::new();
+        let mut params = IntegrationParameters::default();
+        params.contact_clustering = clustering;
+
+        let mut cells = Vec::new();
+        for x in -10..10 {
+            for z in -10..10 {
+                cells.push(IVector::new(x, 0, z));
+            }
+        }
+        colliders.insert(ColliderBuilder::voxels(Vector::splat(1.0), &cells).build());
+        let ball = bodies.insert(
+            RigidBodyBuilder::dynamic()
+                .translation(Vector::new(0.3, 1.5, 0.2))
+                .linvel(Vector::new(2.0, 0.0, 1.0))
+                .build(),
+        );
+        colliders.insert_with_parent(ColliderBuilder::ball(0.5).build(), ball, &mut bodies);
+
+        for frame in 0..240 {
+            if frame == 120 {
+                bodies[ball].set_linvel(Vector::new(0.0, 4.0, 0.0), true);
+            }
+            pipeline.step(
+                Vector::new(0.0, -9.81, 0.0),
+                &params,
+                &mut islands,
+                &mut broad_phase,
+                &mut narrow_phase,
+                &mut bodies,
+                &mut colliders,
+                &mut impulse_joints,
+                &mut multibody_joints,
+                &mut soft_bodies,
+                &mut ccd,
+                &(),
+                &(),
+            );
+            // Per-step checks: every reference the solver graph holds names a manifold
+            // its pair holds, once.
+            let edges = &narrow_phase.contact_graph.graph.edges;
+            let graph = narrow_phase.solver_graph();
+            let mut named: Vec<(u32, u32)> = graph
+                .buckets()
+                .flat_map(|(_, refs)| refs.iter())
+                .chain(graph.generic().iter())
+                .map(|r| (r.edge, r.manifold))
+                .collect();
+            for &(e, m) in &named {
+                let held = edges[e as usize].weight.solver_manifolds().len();
+                assert!(
+                    (m as usize) < held,
+                    "clustering {clustering}, frame {frame}: manifold {m} of {held}"
+                );
+            }
+            named.sort_unstable();
+            let count = named.len();
+            named.dedup();
+            assert_eq!(
+                named.len(),
+                count,
+                "clustering {clustering}, frame {frame}: a manifold named twice"
+            );
+        }
+    }
+}
